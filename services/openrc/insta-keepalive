@@ -1,0 +1,18 @@
+#!/sbin/openrc-run
+name="insta-keepalive"
+description="Keepalive pool 4 Instabox (ping semua box tiap 15 menit)"
+supervisor="supervise-daemon"
+command="/usr/bin/python3"
+command_args="/root/insta_keepalive.py"
+directory="/root"
+command_user="root:root"
+respawn_delay=10
+respawn_max=0
+output_log="/root/insta_keepalive.log"
+error_log="/root/insta_keepalive.log"
+pidfile="/run/insta-keepalive.pid"
+
+depend() {
+    need net
+    after firewall
+}

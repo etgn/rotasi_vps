@@ -1,0 +1,22 @@
+[Unit]
+Description=WhatsApp Bot SV Instabox Node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=user
+Group=user
+WorkingDirectory=/data/home/bot_wa
+Environment=BOT_NODE_MODE=1
+Environment=TMPDIR=/data/tmp
+Environment=NODE_ENV=production
+ExecStart=/usr/local/bin/node /data/home/bot_wa/index.js
+Restart=on-failure
+RestartSec=3
+KillSignal=SIGTERM
+TimeoutStopSec=20
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

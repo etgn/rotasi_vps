@@ -1,0 +1,18 @@
+#!/sbin/openrc-run
+name="sv-agent"
+description="Agent metrik read-only vps-bot untuk .sv"
+supervisor="supervise-daemon"
+command="/usr/bin/node"
+command_args="/root/bot_wa/sv_agent.js"
+directory="/root/bot_wa"
+command_user="root:root"
+respawn_delay=5
+respawn_max=0
+output_log="/var/log/sv-agent.log"
+error_log="/var/log/sv-agent.err"
+pidfile="/run/sv-agent.pid"
+
+depend() {
+    need net
+    after firewall sv-realtime
+}

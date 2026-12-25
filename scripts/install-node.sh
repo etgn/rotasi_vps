@@ -1,0 +1,322 @@
+#!/usr/bin/env bash
+# ===== install-node.sh — Installer node Instabox (Debian/Ubuntu, user "user") =====
+# Dipasang di SETIAP VM Instabox (4 VM). Harus dijalankan sebagai user "user"
+# (yang punya sudo NOPASSWD) atau lewat sudo. Script memakai sudo internal.
+#
+# Yang dipasang:
+#   - paket: ffmpeg, python3 + venv/pip, nodejs >= 20 + npm, openssh-client, dll.
+#   - /data/home/bot_wa        : 32 file runtime bot (kode, package.json/lock, systemd unit)
+#   - /data/home/venv          : venv Python + yt-dlp, curl_cffi, requests, websockets
+#   - /data/workspace/videoworker : sodl.py, autoclip.py, stylemimic.py
+#   - /data/home/sv_agent      : sv_agent.js, sv_collector.js (+ package.json type module)
+#   - systemd: bot-wa.service, opencode-web.service, sv-agent.service
+#     (sv-agent di-enable; bot-wa & opencode-web TIDAK di-enable — dikendalikan supervisor)
+#
+# Pemakaian cepat (di tiap VM Instabox, sebagai user "user"):
+#   curl -fsSL https://raw.githubusercontent.com/etgn/rotasi_vps/main/scripts/install-node.sh | bash
+#
+# Dengan public key vps-bot agar supervisor bisa SSH ke node ini:
+#   curl -fsSL .../install-node.sh | bash -s -- --vps-bot-pubkey "ssh-ed25519 AAAA... rotasi-vps-insta-1"
+#
+# Opsi:
+#   --vps-bot-pubkey KEY   public key vps-bot untuk node ini (ditambahkan ke /data/home/.ssh/authorized_keys)
+#   --node-user USER       default: user
+#   --skip-packages        lewati apt-get
+#   --skip-start           jangan start/restart sv-agent
+#   --help
+# Env: ROTASI_SRC_DIR (checkout lokal), ROTASI_TARBALL_URL, ROTASI_REPO, ROTASI_BRANCH, VPS_BOT_PUBKEY
+
+set -euo pipefail
+
+REPO="${ROTASI_REPO:-etgn/rotasi_vps}"
+BRANCH="${ROTASI_BRANCH:-main}"
+TARBALL_URL="${ROTASI_TARBALL_URL:-https://codeload.github.com/${REPO}/tar.gz/refs/heads/${BRANCH}}"
+NODE_USER="${NODE_USER:-user}"
+NODE_HOME="/data/home"
+BOT_DIR="${NODE_HOME}/bot_wa"
+WORKER_DIR="/data/workspace/videoworker"
+VENV_DIR="${NODE_HOME}/venv"
+SV_AGENT_DIR="${NODE_HOME}/sv_agent"
+VPS_BOT_PUBKEY="${VPS_BOT_PUBKEY:-}"
+SKIP_PACKAGES=0
+SKIP_START=0
+TMP_SRC=""
+
+log()  { printf '[install-node] %s\n' "$*"; }
+warn() { printf '[install-node] PERINGATAN: %s\n' "$*" >&2; }
+die()  { printf '[install-node] GAGAL: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+    awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0" 2>/dev/null || true
+}
+
+cleanup() { [ -n "$TMP_SRC" ] && [ -d "$TMP_SRC" ] && rm -rf "$TMP_SRC"; return 0; }
+trap cleanup EXIT
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --vps-bot-pubkey) VPS_BOT_PUBKEY="${2:-}"; shift 2 ;;
+        --node-user)      NODE_USER="${2:-}"; shift 2 ;;
+        --skip-packages)  SKIP_PACKAGES=1; shift ;;
+        --skip-start)     SKIP_START=1; shift ;;
+        -h|--help)        usage; exit 0 ;;
+        *) die "argumen tidak dikenal: $1 (pakai --help)" ;;
+    esac
+done
+
+# ----- Sudo & user target -----
+if [ "$(id -u)" -eq 0 ]; then
+    SUDO=""
+    SUDO_AS_USER=(runuser -u "$NODE_USER" --)
+else
+    command -v sudo >/dev/null 2>&1 || die "sudo tidak ditemukan"
+    sudo -n true 2>/dev/null || die "butuh sudo NOPASSWD untuk user $(id -un) (Instabox default: user punya sudo NOPASSWD)"
+    SUDO="sudo -n"
+    SUDO_AS_USER=(sudo -n -u "$NODE_USER")
+fi
+id "$NODE_USER" >/dev/null 2>&1 || die "user '$NODE_USER' tidak ditemukan (gunakan --node-user)"
+NODE_GROUP="$(id -gn "$NODE_USER")"
+NODE_UID="$(id -u "$NODE_USER")"
+
+CUR_USER="$(id -un)"
+RUN_PATH="${PATH}"
+run_user() {
+    if [ "$CUR_USER" = "$NODE_USER" ]; then
+        env HOME="$NODE_HOME" USER="$NODE_USER" LOGNAME="$NODE_USER" TMPDIR=/data/tmp PATH="$RUN_PATH" "$@"
+    else
+        "${SUDO_AS_USER[@]}" env HOME="$NODE_HOME" USER="$NODE_USER" LOGNAME="$NODE_USER" TMPDIR=/data/tmp PATH="$RUN_PATH" "$@"
+    fi
+}
+
+[ -f /etc/os-release ] || die "/etc/os-release tidak ada"
+command -v apt-get >/dev/null 2>&1 || die "installer node ini untuk Debian/Ubuntu (apt). Untuk distro lain lihat docs/OPERASIONAL.md."
+
+# ----- 1. Sumber repo -----
+SRC_DIR="${ROTASI_SRC_DIR:-}"
+if [ -n "$SRC_DIR" ] && [ ! -f "$SRC_DIR/cold_supervisor.js" ]; then
+    die "ROTASI_SRC_DIR tidak berisi cold_supervisor.js: $SRC_DIR"
+fi
+if [ -z "$SRC_DIR" ]; then
+    self_path="${BASH_SOURCE[0]:-}"
+    if [ -n "$self_path" ] && [ -f "$self_path" ]; then
+        cand="$(cd "$(dirname "$self_path")/.." 2>/dev/null && pwd || true)"
+        if [ -n "$cand" ] && [ -f "$cand/cold_supervisor.js" ]; then SRC_DIR="$cand"; fi
+    fi
+fi
+if [ -z "$SRC_DIR" ]; then
+    command -v curl >/dev/null 2>&1 || die "curl belum ada"
+    TMP_SRC="$(mktemp -d /tmp/rotasi_vps_src.XXXXXX)"
+    log "mengunduh sumber ${REPO}@${BRANCH} ..."
+    curl -fsSL --retry 3 --connect-timeout 20 -o "$TMP_SRC/repo.tar.gz" "$TARBALL_URL" || die "gagal mengunduh $TARBALL_URL"
+    tar -xzf "$TMP_SRC/repo.tar.gz" -C "$TMP_SRC" || die "gagal mengekstrak tarball repo"
+    SRC_DIR="$(find "$TMP_SRC" -maxdepth 2 -type f -name cold_supervisor.js | head -n1 | xargs -r dirname)"
+    [ -n "$SRC_DIR" ] && [ -f "$SRC_DIR/cold_supervisor.js" ] || die "struktur tarball repo tidak dikenali"
+fi
+log "sumber repo: $SRC_DIR"
+
+# ----- 2. Paket sistem -----
+if [ "$SKIP_PACKAGES" != "1" ]; then
+    log "apt-get update & install paket (ffmpeg, python3-venv, build tools, ssh client) ..."
+    $SUDO env DEBIAN_FRONTEND=noninteractive apt-get update -qq || die "apt-get update gagal"
+    $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+        ffmpeg python3 python3-venv python3-pip python3-dev build-essential \
+        curl ca-certificates openssh-client tar gzip xz-utils >/dev/null || die "apt-get install paket dasar gagal"
+fi
+command -v ffmpeg >/dev/null 2>&1 || die "ffmpeg tidak ditemukan"
+command -v ffprobe >/dev/null 2>&1 || die "ffprobe tidak ditemukan"
+command -v python3 >/dev/null 2>&1 || die "python3 tidak ditemukan"
+command -v ssh >/dev/null 2>&1 || die "ssh client tidak ditemukan"
+
+# ----- 3. Node.js >= 20 + npm -----
+node_major() { [ -n "${1:-}" ] && "$1" -p 'parseInt(process.versions.node,10)' 2>/dev/null || echo 0; }
+NODE_BIN="$(command -v node || true)"
+if [ "$(node_major "$NODE_BIN")" -lt 20 ]; then
+    log "memasang nodejs + npm via apt ..."
+    $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends nodejs npm >/dev/null 2>&1 || true
+    NODE_BIN="$(command -v node || true)"
+fi
+if [ "$(node_major "$NODE_BIN")" -lt 20 ]; then
+    log "node belum >= 20; memasang NodeSource 22.x ..."
+    curl -fsSL https://deb.nodesource.com/setup_22.x -o /tmp/nodesource_setup.sh || die "gagal unduh NodeSource setup"
+    $SUDO bash /tmp/nodesource_setup.sh >/dev/null || die "NodeSource setup gagal"
+    $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nodejs >/dev/null || die "gagal install nodejs dari NodeSource"
+    rm -f /tmp/nodesource_setup.sh
+    NODE_BIN="$(command -v node || true)"
+fi
+NODE_BIN="$(command -v node || true)"
+NPM_BIN="$(command -v npm || true)"
+[ "$(node_major "$NODE_BIN")" -ge 20 ] || die "Node.js >= 20 tidak tersedia (node='${NODE_BIN:-}')"
+[ -n "$NPM_BIN" ] || die "npm tidak tersedia"
+log "node: $NODE_BIN ($("$NODE_BIN" -v)), npm: $NPM_BIN"
+RUN_PATH="$(dirname "$NODE_BIN"):/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+# ----- 4. Direktori dasar -----
+log "menyiapkan direktori data ..."
+$SUDO mkdir -p "$BOT_DIR/src/pg" "$NODE_HOME/sv_agent" "$NODE_HOME/insta_state" "$WORKER_DIR" "$VENV_DIR" /data/tmp
+$SUDO chown "$NODE_USER:$NODE_GROUP" "$NODE_HOME" /data/workspace
+$SUDO chown -R "$NODE_USER:$NODE_GROUP" "$BOT_DIR" "$NODE_HOME/sv_agent" "$NODE_HOME/insta_state" "$WORKER_DIR" "$VENV_DIR"
+$SUDO chmod 700 "$NODE_HOME" "$NODE_HOME/insta_state" "$NODE_HOME/sv_agent" "$VENV_DIR" /data/workspace "$WORKER_DIR"
+$SUDO chmod 1777 /data/tmp
+$SUDO chown root:root /data/tmp
+
+# ----- 5. Salin 32 file runtime bot (tanpa .env / auth / node_config) -----
+log "menyalin runtime bot ke ${BOT_DIR} ..."
+RUNTIME_FILES="
+state_snapshot.mjs
+snapshot_transfer.mjs
+index.js
+sv_tools.js
+gemini_pool.js
+memory_store.js
+face_memory.js
+vps_status.js
+insta_pool.js
+lease_guard.js
+pg_db.js
+pg_tunnel.js
+sv_users.js
+src/rich.js
+src/pg/build.js
+src/pg/cf.js
+src/pg/connection.js
+src/pg/diagnostics.js
+src/pg/errors.js
+src/pg/index.js
+src/pg/large.js
+src/pg/pool.js
+src/pg/protocol.js
+src/pg/query.js
+src/pg/result.js
+src/pg/socket.js
+src/pg/startup.js
+src/pg/subscribe.js
+src/pg/types.js
+package.json
+opencode-web.service
+"
+for rel in $RUNTIME_FILES; do
+    [ -f "$SRC_DIR/$rel" ] || die "file repo hilang: $rel"
+    $SUDO mkdir -p "$(dirname "${BOT_DIR}/${rel}")"
+    $SUDO cp -f "$SRC_DIR/$rel" "${BOT_DIR}/${rel}"
+    $SUDO chown "$NODE_USER:$NODE_GROUP" "${BOT_DIR}/${rel}"
+    $SUDO chmod 600 "${BOT_DIR}/${rel}"
+done
+$SUDO cp -f "$SRC_DIR/package-lock.json" "${BOT_DIR}/package-lock.json"
+$SUDO chown "$NODE_USER:$NODE_GROUP" "${BOT_DIR}/package-lock.json"
+$SUDO chmod 600 "${BOT_DIR}/package-lock.json"
+$SUDO chown "$NODE_USER:$NODE_GROUP" "$BOT_DIR" "${BOT_DIR}/src" "${BOT_DIR}/src/pg"
+$SUDO chmod 755 "$BOT_DIR" "${BOT_DIR}/src" "${BOT_DIR}/src/pg"
+# Pastikan direktori bisa ditulis user (supervisor menulis node_config.json lewat SSH user).
+$SUDO chmod 775 "$BOT_DIR"
+
+# ----- 6. npm ci -----
+log "npm ci (butuh jaringan) ..."
+run_user bash -c 'cd "$1" && npm ci --omit=dev --no-audit --no-fund' _ "$BOT_DIR" >/dev/null || die "npm ci gagal di ${BOT_DIR}"
+for mod in better-sqlite3 @whiskeysockets/baileys sharp dotenv ws; do
+    [ -d "${BOT_DIR}/node_modules/${mod}" ] || die "node_modules/${mod} tidak terpasang"
+done
+
+# ----- 7. Worker Python -----
+log "menyalin worker tools ke ${WORKER_DIR} ..."
+for f in sodl.py autoclip.py stylemimic.py; do
+    $SUDO cp -f "$SRC_DIR/worker/$f" "${WORKER_DIR}/${f}"
+    $SUDO chown "$NODE_USER:$NODE_GROUP" "${WORKER_DIR}/${f}"
+    $SUDO chmod 600 "${WORKER_DIR}/${f}"
+done
+# requirements disalin ke direktori user agar installer tetap bekerja saat dijalankan via sudo.
+$SUDO cp -f "$SRC_DIR/worker/requirements.txt" "${WORKER_DIR}/requirements.txt"
+$SUDO chown "$NODE_USER:$NODE_GROUP" "${WORKER_DIR}/requirements.txt"
+$SUDO chmod 600 "${WORKER_DIR}/requirements.txt"
+log "menyiapkan venv Python di ${VENV_DIR} ..."
+if [ ! -x "${VENV_DIR}/bin/python" ]; then
+    run_user python3 -m venv "$VENV_DIR" || die "gagal membuat venv ${VENV_DIR}"
+fi
+run_user "${VENV_DIR}/bin/pip" install --no-cache-dir --disable-pip-version-check -q -r "${WORKER_DIR}/requirements.txt" || die "pip install requirements gagal"
+"${VENV_DIR}/bin/python" --version >/dev/null 2>&1 || die "python venv tidak berfungsi"
+"${VENV_DIR}/bin/yt-dlp" --version >/dev/null 2>&1 || die "yt-dlp di venv tidak berfungsi"
+
+# ----- 8. sv_agent -----
+log "menyalin sv_agent ke ${SV_AGENT_DIR} ..."
+for f in sv_agent.js sv_collector.js; do
+    $SUDO cp -f "$SRC_DIR/$f" "${SV_AGENT_DIR}/${f}"
+    $SUDO chown "$NODE_USER:$NODE_GROUP" "${SV_AGENT_DIR}/${f}"
+    $SUDO chmod 600 "${SV_AGENT_DIR}/${f}"
+done
+if [ ! -f "${SV_AGENT_DIR}/package.json" ]; then
+    $SUDO tee "${SV_AGENT_DIR}/package.json" >/dev/null <<'EOF'
+{
+  "name": "sv-agent",
+  "private": true,
+  "type": "module"
+}
+EOF
+    $SUDO chown "$NODE_USER:$NODE_GROUP" "${SV_AGENT_DIR}/package.json"
+    $SUDO chmod 600 "${SV_AGENT_DIR}/package.json"
+fi
+
+# ----- 9. SSH node: terima koneksi dari vps-bot -----
+$SUDO mkdir -p "${NODE_HOME}/.ssh"
+$SUDO chown "$NODE_USER:$NODE_GROUP" "${NODE_HOME}/.ssh"
+$SUDO chmod 700 "${NODE_HOME}/.ssh"
+if [ -n "$VPS_BOT_PUBKEY" ]; then
+    case "$VPS_BOT_PUBKEY" in
+        ssh-ed25519\ *|ssh-rsa\ *|ecdsa-sha2-*\ *) ;;
+        *) die "--vps-bot-pubkey bukan public key OpenSSH yang valid" ;;
+    esac
+    if printf '%s' "$VPS_BOT_PUBKEY" | grep -q $'\n'; then die "--vps-bot-pubkey tidak boleh multi-baris"; fi
+    $SUDO touch "${NODE_HOME}/.ssh/authorized_keys"
+    $SUDO chown "$NODE_USER:$NODE_GROUP" "${NODE_HOME}/.ssh/authorized_keys"
+    $SUDO chmod 600 "${NODE_HOME}/.ssh/authorized_keys"
+    if ! $SUDO grep -qxF "$VPS_BOT_PUBKEY" "${NODE_HOME}/.ssh/authorized_keys"; then
+        printf '%s\n' "$VPS_BOT_PUBKEY" | $SUDO tee -a "${NODE_HOME}/.ssh/authorized_keys" >/dev/null
+        log "public key vps-bot ditambahkan ke ${NODE_HOME}/.ssh/authorized_keys"
+    else
+        log "public key vps-bot sudah ada di authorized_keys"
+    fi
+elif [ "$CUR_USER" = "$NODE_USER" ] || [ "$(id -u)" -eq 0 ]; then
+    warn "--vps-bot-pubkey tidak diberikan; supervisor belum bisa SSH ke node ini sampai public key vps-bot ditambahkan ke ${NODE_HOME}/.ssh/authorized_keys"
+fi
+
+# ----- 10. systemd units (path node disesuaikan) -----
+log "memasang systemd unit (ExecStart node: ${NODE_BIN}) ..."
+install_unit() {
+    local src="$1" dst="$2"
+    local tmp
+    tmp="$(mktemp)"
+    sed -e "s#/usr/local/bin/node#${NODE_BIN}#g" \
+        -e "s#^User=user\$#User=${NODE_USER}#" \
+        -e "s#^Group=user\$#Group=${NODE_GROUP}#" \
+        "$SRC_DIR/services/systemd/${src}" > "$tmp"
+    $SUDO cp -f "$tmp" "/etc/systemd/system/${dst}"
+    rm -f "$tmp"
+    $SUDO chmod 644 "/etc/systemd/system/${dst}"
+}
+install_unit bot-wa.service bot-wa.service
+install_unit opencode-web.service opencode-web.service
+install_unit sv-agent.service sv-agent.service
+$SUDO systemctl daemon-reload
+
+# bot-wa & opencode-web dikendalikan supervisor: jangan auto-start saat boot.
+$SUDO systemctl disable bot-wa >/dev/null 2>&1 || true
+$SUDO systemctl disable opencode-web >/dev/null 2>&1 || true
+$SUDO systemctl enable sv-agent >/dev/null 2>&1 || true
+if [ "$SKIP_START" != "1" ]; then
+    $SUDO systemctl restart sv-agent || warn "sv-agent gagal start (agent_config.json akan diisi sv-tunnel dari vps-bot)"
+fi
+
+# ----- 11. Ringkasan -----
+echo
+log "SELESAI. Ringkasan node:"
+echo "  user/group        : ${NODE_USER}:${NODE_GROUP} (home ${NODE_HOME})"
+echo "  node / npm        : ${NODE_BIN} ($("$NODE_BIN" -v)) / ${NPM_BIN}"
+echo "  runtime bot       : ${BOT_DIR}"
+echo "  venv python       : ${VENV_DIR} (yt-dlp $("${VENV_DIR}/bin/yt-dlp" --version 2>/dev/null | head -n1))"
+echo "  worker tools      : ${WORKER_DIR}"
+echo "  sv_agent          : ${SV_AGENT_DIR}"
+echo "  systemd           : sv-agent (enabled), bot-wa (disabled, dikendalikan supervisor), opencode-web (disabled)"
+echo
+echo "  Catatan: bot-wa.service TIDAK dijalankan oleh installer ini. Supervisor di vps-bot"
+echo "  yang akan: sinkron runtime + ssh_bundle -> restore snapshot vault -> tulis node_config.json"
+echo "  -> issue lease -> start opencode-web & bot-wa saat node ini menjadi aktif."
+echo "  .env (DATABASE_URL port 15432 + GEMINI_API_KEY) masuk lewat restore snapshot vault,"
+echo "  bukan dibuat di sini. node_config.json dibuat supervisor saat node aktif."

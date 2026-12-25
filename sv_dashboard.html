@@ -1,0 +1,1311 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Status VPS · Kopa</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;min-height:100%;background:#050912;color:#eef4ff;font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;-webkit-text-size-adjust:100%;overflow-x:hidden}
+body{background:radial-gradient(880px 460px at 8% -12%,rgba(34,211,238,.13),transparent 62%),radial-gradient(820px 480px at 102% 108%,rgba(139,92,246,.14),transparent 62%),#050912}
+[hidden]{display:none!important}
+a{color:inherit}
+button{font:inherit}
+.app{width:100%;max-width:1120px;margin:0 auto;padding:12px 10px 16px}
+.mode-web .app{padding:18px 14px 28px}
+.mode-card .app{padding:10px 9px 12px}
+
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:11px}
+.brand{display:flex;align-items:center;gap:10px;min-width:0}
+.logo{width:40px;height:40px;border-radius:13px;display:grid;place-items:center;font-weight:900;font-size:14px;letter-spacing:.02em;color:#04101c;background:linear-gradient(135deg,#67e8f9,#818cf8);box-shadow:0 8px 24px rgba(34,211,238,.3);flex:none}
+.brand-t{min-width:0}
+.brand-t h1{margin:0;font-size:17px;line-height:1.15;letter-spacing:-.02em}
+.brand-s{font-size:11px;color:#8ea0bf;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.top-right{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.conn{display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border-radius:999px;font-size:10.5px;font-weight:800;letter-spacing:.03em;border:1px solid transparent;transition:background .3s,color .3s,border-color .3s;white-space:nowrap}
+.conn .pulse{width:6px;height:6px;border-radius:50%;background:currentColor;display:inline-block;animation:pulse 1.8s ease-in-out infinite}
+.conn-live{color:#a7f3d0;background:rgba(52,211,153,.12);border-color:rgba(52,211,153,.28)}
+.conn-fetch{color:#fde68a;background:rgba(251,191,36,.12);border-color:rgba(251,191,36,.28)}
+.conn-connecting{color:#a5f3fc;background:rgba(34,211,238,.11);border-color:rgba(34,211,238,.25)}
+.conn-offline{color:#fecdd3;background:rgba(251,113,133,.12);border-color:rgba(251,113,133,.28)}
+.ghost-btn{border:1px solid rgba(148,163,184,.22);background:rgba(15,23,42,.55);color:#cbd5e1;border-radius:10px;padding:6px 10px;font-size:11px;font-weight:700;cursor:pointer}
+.ghost-btn:active{transform:scale(.97)}
+
+.banner{display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:linear-gradient(135deg,rgba(251,113,133,.17),rgba(251,191,36,.09));border:1px solid rgba(251,113,133,.34);border-radius:16px;padding:11px 12px;margin-bottom:11px;animation:bannerIn .3s ease}
+.banner-ic{width:27px;height:27px;border-radius:9px;display:grid;place-items:center;flex:none;font-weight:900;color:#2a0a12;background:linear-gradient(135deg,#fda4af,#fbbf24)}
+.banner-tx{flex:1;min-width:170px;display:flex;flex-direction:column;gap:2px;font-size:12px;line-height:1.45;color:#ffe4e6}
+.banner-tx span{color:#fecdd3;opacity:.86;font-size:11.5px}
+.cta{padding:8px 12px;border-radius:11px;background:linear-gradient(135deg,#67e8f9,#818cf8);color:#04101c;text-decoration:none;font-weight:800;font-size:12px;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center;border:0;cursor:pointer}
+.cta:active{transform:scale(.98)}
+.cta-soft{background:rgba(103,232,249,.1);color:#a5f3fc;border:1px solid rgba(103,232,249,.25)}
+
+.vps-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:12px}
+.vps-card{position:relative;min-width:0;border-radius:22px;padding:14px 13px 13px;border:1px solid rgba(148,163,184,.15);background:linear-gradient(160deg,rgba(17,27,48,.94),rgba(8,14,27,.97));box-shadow:0 16px 40px rgba(0,0,0,.32);transition:border-color .35s,box-shadow .35s,opacity .35s;overflow:hidden}
+.vps-card::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;background:radial-gradient(360px 160px at 0% 0%,rgba(34,211,238,.09),transparent 70%);opacity:0;transition:opacity .4s}
+.vps-card.is-online::after{opacity:1}
+.vps-card.is-offline{border-color:rgba(251,113,133,.25)}
+.vps-card.is-offline .vps-head{opacity:.92}
+.vps-card.is-offline .gauges,.vps-card.is-offline .net-grid,.vps-card.is-offline .bw-row,.vps-card.is-offline .sub-block{opacity:.82}
+.vps-card.is-cooldown{border-color:rgba(251,191,36,.3)}
+.vps-card.is-cooldown .gauges,.vps-card.is-cooldown .net-grid,.vps-card.is-cooldown .bw-row,.vps-card.is-cooldown .sub-block{opacity:.86}
+.vps-card.is-standby{border-color:rgba(96,165,250,.22)}
+.vps-head{position:relative;z-index:1;display:flex;align-items:flex-start;justify-content:space-between;gap:8px;margin-bottom:10px}
+.vps-id{display:flex;align-items:flex-start;gap:9px;min-width:0}
+.status-dot{width:9px;height:9px;border-radius:50%;margin-top:5px;flex:none;background:#64748b;box-shadow:0 0 0 4px rgba(100,116,139,.14);transition:background .3s,box-shadow .3s}
+.is-online .status-dot{background:#34d399;box-shadow:0 0 0 4px rgba(52,211,153,.14);animation:pulse 2.2s ease-in-out infinite}
+.is-standby .status-dot{background:#60a5fa;box-shadow:0 0 0 4px rgba(96,165,250,.14);animation:none}
+.is-cooldown .status-dot{background:#fbbf24;box-shadow:0 0 0 4px rgba(251,191,36,.14);animation:pulse 2.6s ease-in-out infinite}
+.is-offline .status-dot{background:#fb7185;box-shadow:0 0 0 4px rgba(251,113,133,.13);animation:none}
+.vps-name{margin:0;font-size:16px;line-height:1.15;letter-spacing:-.01em}
+.vps-os{font-size:10.5px;color:#8ea0bf;margin-top:3px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vps-state{text-align:right;flex:none;min-width:0}
+.state-pill{display:inline-flex;align-items:center;padding:4px 8px;border-radius:999px;font-size:9.5px;font-weight:900;letter-spacing:.09em;color:#cbd5e1;background:rgba(100,116,139,.16);border:1px solid rgba(148,163,184,.2);transition:color .3s,background .3s,border-color .3s}
+.is-online .state-pill{color:#a7f3d0;background:rgba(52,211,153,.13);border-color:rgba(52,211,153,.28)}
+.is-standby .state-pill{color:#bfdbfe;background:rgba(96,165,250,.12);border-color:rgba(96,165,250,.26)}
+.is-cooldown .state-pill{color:#fde68a;background:rgba(251,191,36,.12);border-color:rgba(251,191,36,.28)}
+.is-offline .state-pill{color:#fecdd3;background:rgba(251,113,133,.12);border-color:rgba(251,113,133,.28)}
+.vps-last{display:block;margin-top:4px;font-size:10px;color:#8ea0bf;font-variant-numeric:tabular-nums;white-space:nowrap}
+
+.gauges{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin-bottom:9px;transition:opacity .35s}
+.gauge-box{position:relative;min-width:0;text-align:center;border-radius:15px;border:1px solid rgba(148,163,184,.11);background:linear-gradient(180deg,rgba(30,41,59,.48),rgba(12,20,36,.36));padding:9px 4px 7px}
+.gauge-wrap{position:relative;width:72px;height:72px;margin:0 auto 3px}
+.gauge{display:block;width:72px;height:72px;transform:rotate(-90deg)}
+.g-track{fill:none;stroke:rgba(255,255,255,.075);stroke-width:6.5}
+.g-fill{fill:none;stroke-width:6.5;stroke-linecap:round;stroke-dasharray:194.78;stroke-dashoffset:194.78;transition:stroke-dashoffset .85s cubic-bezier(.2,.8,.2,1),stroke .4s ease}
+.g-cpu{stroke:#22d3ee}.g-ram{stroke:#a78bfa}.g-disk{stroke:#34d399}
+.g-center{position:absolute;inset:0;display:flex;align-items:baseline;justify-content:center;align-content:center;flex-wrap:wrap;gap:0;padding-top:25px}
+.g-val{font-size:18px;line-height:1;font-weight:800;letter-spacing:-.04em;font-variant-numeric:tabular-nums}
+.g-unit{font-size:9px;color:#8ea0bf;margin-left:1px;font-weight:600}
+.g-label{font-size:10px;font-weight:800;letter-spacing:.1em;color:#a9b8d4}
+.g-sub{font-size:9.5px;color:#7f90ae;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+
+.quick-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin-bottom:9px}
+.mini{min-width:0;border-radius:12px;border:1px solid rgba(148,163,184,.1);background:rgba(10,18,33,.55);padding:7px 8px;display:flex;flex-direction:column;gap:2px}
+.mini-k{font-size:9px;font-weight:800;letter-spacing:.09em;text-transform:uppercase;color:#7f90ae}
+.mini-v{font-size:11.5px;font-weight:700;color:#dbe7ff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+
+.net-grid{display:grid;grid-template-columns:1fr;gap:8px;transition:opacity .35s}
+.net-tile{min-width:0;border-radius:15px;border:1px solid rgba(148,163,184,.11);background:linear-gradient(180deg,rgba(15,25,45,.72),rgba(8,15,29,.55));padding:10px 11px 9px}
+.tile-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;font-size:9.5px;font-weight:800;letter-spacing:.1em;color:#8ea0bf}
+.tile-badge{font-size:9.5px;letter-spacing:0;font-weight:700;color:#9fb1cf;background:rgba(148,163,184,.1);padding:2px 6px;border-radius:999px;white-space:nowrap;max-width:60%;overflow:hidden;text-overflow:ellipsis}
+.speed-row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.speed-item{display:flex;align-items:center;gap:7px;min-width:0}
+.arrow{width:22px;height:22px;border-radius:8px;display:grid;place-items:center;font-size:9px;flex:none;font-weight:900}
+.arrow.down{color:#67e8f9;background:rgba(34,211,238,.12);border:1px solid rgba(34,211,238,.22)}
+.arrow.up{color:#c4b5fd;background:rgba(167,139,250,.12);border:1px solid rgba(167,139,250,.22)}
+.speed-item>div{min-width:0}
+.speed-val{font-size:15px;font-weight:800;letter-spacing:-.02em;white-space:nowrap;font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis}
+.speed-lbl{font-size:9.5px;color:#7f90ae;margin-top:1px;white-space:nowrap}
+.live-row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.live-item{display:flex;flex-direction:column;gap:1px;min-width:0}
+.live-k{font-size:9.5px;font-weight:800;letter-spacing:.05em;color:#7f90ae}
+.live-k.down-k{color:#67e8f9}.live-k.up-k{color:#c4b5fd}
+.live-v{font-size:14px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.spark-wrap{position:relative;margin-top:7px;height:46px;border-radius:9px;overflow:hidden;background:rgba(3,8,18,.45);border:1px solid rgba(148,163,184,.07)}
+.spark{display:block;width:100%;height:46px}
+.spark-legend{position:absolute;top:4px;right:5px;display:flex;gap:5px;font-size:8px;font-weight:800;letter-spacing:.06em;color:#7f90ae}
+.lg{padding:1px 4px;border-radius:4px;background:rgba(5,10,22,.66)}
+.lg-rx{color:#67e8f9}.lg-tx{color:#c4b5fd}
+.bw-row{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;transition:opacity .35s}
+.bw-item{min-width:0;border-radius:12px;border:1px solid rgba(148,163,184,.1);background:rgba(10,18,33,.48);padding:7px 9px;display:flex;flex-direction:column;gap:2px}
+.bw-k{font-size:9px;font-weight:800;letter-spacing:.07em;text-transform:uppercase;color:#7f90ae}
+.bw-v{font-size:12.5px;font-weight:800;font-variant-numeric:tabular-nums;color:#dbe7ff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+.sub-block{margin-top:11px;transition:opacity .35s}
+.sub-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:6px}
+.sub-head h3{margin:0;font-size:10px;font-weight:800;letter-spacing:.1em;text-transform:uppercase;color:#a9b8d4;white-space:nowrap}
+.muted{font-size:10px;color:#7f90ae;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.svc-groups{display:grid;gap:6px}
+.svc-group{min-width:0;border-radius:12px;border:1px solid rgba(148,163,184,.09);background:rgba(9,16,31,.5);padding:7px 8px}
+.svc-title{display:flex;align-items:center;justify-content:space-between;font-size:10px;font-weight:800;letter-spacing:.04em;color:#b6c6e2;margin-bottom:5px;text-transform:capitalize}
+.svc-title em{font-style:normal;font-weight:800;color:#8ea0bf;background:rgba(148,163,184,.1);padding:1px 6px;border-radius:999px;font-size:9px}
+.chips{display:flex;flex-wrap:wrap;gap:4px;min-width:0}
+.chip{display:inline-flex;align-items:center;gap:4px;max-width:100%;font-size:10px;font-weight:600;padding:3px 7px;border-radius:999px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.25}
+.chip.sys{color:#bae6fd;background:rgba(56,189,248,.085);border:1px solid rgba(56,189,248,.16)}
+.chip.docker{color:#99f6e4;background:rgba(45,212,191,.085);border:1px solid rgba(45,212,191,.18)}
+.chip.pm2{color:#ddd6fe;background:rgba(167,139,250,.09);border:1px solid rgba(167,139,250,.18)}
+.chip.dim{color:#94a3b8;background:rgba(148,163,184,.08);border:1px solid rgba(148,163,184,.12)}
+.chip small{font-size:9px;font-weight:600;opacity:.7}
+.svc-empty{font-size:10.5px;color:#7f90ae}
+.proc-list{display:flex;flex-direction:column}
+.proc-row{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(38px,.68fr) auto;gap:8px;align-items:center;padding:5px 0;border-bottom:1px dashed rgba(148,163,184,.085)}
+.proc-row:last-child{border-bottom:0;padding-bottom:1px}
+.proc-name{min-width:0;font-size:11.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#e2ebff}
+.proc-name span{font-size:9.5px;color:#7f90ae;font-weight:500;margin-left:4px}
+.proc-bar{height:5px;border-radius:4px;background:rgba(255,255,255,.07);overflow:hidden}
+.proc-bar i{display:block;height:100%;border-radius:4px;transition:width .7s cubic-bezier(.2,.8,.2,1)}
+.proc-meta{display:flex;gap:6px;align-items:baseline;justify-content:flex-end;font-size:10.5px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.proc-meta b{color:#a5f3fc;font-weight:800}
+.proc-meta span{color:#8ea0bf;font-size:9.5px}
+
+.panel{min-width:0;margin-top:12px;border-radius:22px;border:1px solid rgba(148,163,184,.15);background:linear-gradient(160deg,rgba(17,27,48,.9),rgba(8,14,27,.95));padding:14px 13px 13px;box-shadow:0 14px 34px rgba(0,0,0,.24)}
+.panel-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:10px}
+.panel-head h2{margin:0;font-size:13px;letter-spacing:-.01em}
+.panel-head p{margin:3px 0 0}
+.chip.count{font-size:10px;color:#a7f3d0;background:rgba(52,211,153,.1);border:1px solid rgba(52,211,153,.22);flex:none}
+.rot-panel{display:none}
+.mode-web .rot-panel{display:block}
+.rot-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:8px}
+.rot-item{min-width:0;border-radius:14px;border:1px solid rgba(148,163,184,.11);background:rgba(9,16,31,.55);padding:9px 10px;display:flex;flex-direction:column;gap:3px}
+.rot-k{font-size:9px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:#7f90ae;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rot-v{font-size:13px;font-weight:800;color:#dbe7ff;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rot-item.rot-left{border-color:rgba(103,232,249,.28);background:linear-gradient(160deg,rgba(34,211,238,.12),rgba(10,18,33,.55))}
+.rot-item.rot-left .rot-v{font-size:19px;letter-spacing:-.02em;color:#a5f3fc}
+.rot-item.rot-left.warn{border-color:rgba(251,191,36,.36);background:linear-gradient(160deg,rgba(251,191,36,.12),rgba(10,18,33,.55))}
+.rot-item.rot-left.warn .rot-v{color:#fde68a}
+.rot-item.rot-left.due{border-color:rgba(251,113,133,.4);background:linear-gradient(160deg,rgba(251,113,133,.13),rgba(10,18,33,.55))}
+.rot-item.rot-left.due .rot-v{color:#fecdd3}
+.rot-bar{height:6px;border-radius:4px;background:rgba(255,255,255,.07);overflow:hidden;margin-top:9px}
+.rot-bar i{display:block;height:100%;width:0;border-radius:4px;background:linear-gradient(90deg,#22d3ee,#818cf8);transition:width .8s cubic-bezier(.2,.8,.2,1),background .4s}
+.rot-bar i.warn{background:linear-gradient(90deg,#fbbf24,#fb923c)}
+.rot-bar i.due{background:linear-gradient(90deg,#fb7185,#f43f5e)}
+.chip.rot-ok{font-size:10px;color:#a7f3d0;background:rgba(52,211,153,.1);border:1px solid rgba(52,211,153,.22);flex:none}
+.chip.rot-warn{font-size:10px;color:#fde68a;background:rgba(251,191,36,.12);border:1px solid rgba(251,191,36,.28);flex:none}
+.chip.rot-due{font-size:10px;color:#fecdd3;background:rgba(251,113,133,.12);border:1px solid rgba(251,113,133,.28);flex:none}
+.chip.rot-dim{font-size:10px;color:#94a3b8;background:rgba(148,163,184,.08);border:1px solid rgba(148,163,184,.16);flex:none}
+.users-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,232px),1fr));gap:8px}
+.user-row{display:flex;align-items:center;gap:10px;min-width:0;border-radius:14px;border:1px solid rgba(148,163,184,.11);background:rgba(9,16,31,.55);padding:9px 10px}
+.avatar{width:34px;height:34px;border-radius:11px;display:grid;place-items:center;flex:none;font-size:13px;font-weight:900;color:#04101c;background:linear-gradient(135deg,#67e8f9,#818cf8)}
+.avatar.owner{background:linear-gradient(135deg,#fde68a,#fbbf24)}
+.avatar.bot{background:linear-gradient(135deg,#c4b5fd,#a78bfa)}
+.user-main{min-width:0;flex:1}
+.user-name{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12.5px;font-weight:800;line-height:1.25}
+.nick{font-size:10.5px;font-weight:600;color:#9fb1cf}
+.user-phone{margin-top:2px;font-size:11px;color:#93a4c3;font-variant-numeric:tabular-nums;letter-spacing:.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.badge{font-size:8px;font-weight:900;letter-spacing:.08em;padding:2px 5px;border-radius:6px;line-height:1.3}
+.badge.owner{color:#2a1b02;background:linear-gradient(135deg,#fde68a,#fbbf24)}
+.badge.bot{color:#1e123d;background:linear-gradient(135deg,#ddd6fe,#a78bfa)}
+
+.foot{margin-top:12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:2px 2px 8px;color:#7f90ae;font-size:10.5px}
+.foot-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.dot-sep{opacity:.5}
+#dashLink{font-size:11.5px;padding:8px 11px}
+
+@keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.82)}}
+@keyframes bannerIn{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:translateY(0)}}
+@media (max-width:380px){
+  .vps-card{padding:12px 10px 11px;border-radius:18px}
+  .gauge-wrap,.gauge{width:64px;height:64px}
+  .g-val{font-size:16px}.g-center{padding-top:22px}
+  .speed-val{font-size:13.5px}.live-v{font-size:12.5px}
+  .mini-v{font-size:10.5px}
+  .brand-t h1{font-size:15.5px}
+}
+@media (prefers-reduced-motion:reduce){
+  *{animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important}
+}
+</style>
+</head>
+<body>
+<div id="app" class="app">
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">K</div>
+      <div class="brand-t">
+        <h1>Status VPS</h1>
+        <div class="brand-s">Kopa · <span id="clock">--:--:--</span> WIB · realtime</div>
+      </div>
+    </div>
+    <div class="top-right">
+      <div id="connBadge" class="conn conn-connecting"><span class="pulse"></span><span id="connText">Menghubungkan…</span></div>
+      <button id="logoutBtn" class="ghost-btn" type="button" hidden>Keluar</button>
+    </div>
+  </header>
+
+  <div id="blockedBanner" class="banner" hidden>
+    <div class="banner-ic">!</div>
+    <div class="banner-tx">
+      <strong id="bannerTitle">Akses real-time di kartu diblokir.</strong>
+      <span id="bannerText">WebSocket &amp; fetch tidak dapat menjangkau server. Buka dashboard web (login) untuk data langsung.</span>
+    </div>
+    <a id="bannerLink" class="cta" href="#" target="_blank" rel="noopener">Buka Dashboard (login)</a>
+  </div>
+
+  <main id="vpsGrid" class="vps-grid" aria-live="polite"></main>
+
+  <section class="panel rot-panel" id="rotPanel">
+    <div class="panel-head">
+      <div>
+        <h2>Rotasi Instabox</h2>
+        <p class="muted" id="rotSub">Menunggu data pool…</p>
+      </div>
+      <span class="chip rot-dim" id="rotChip">TANPA DATA</span>
+    </div>
+    <div class="rot-grid">
+      <div class="rot-item"><span class="rot-k">VPS aktif</span><span class="rot-v" id="rotActive">—</span></div>
+      <div class="rot-item"><span class="rot-k">Rotasi berikutnya</span><span class="rot-v" id="rotNextAt">—</span></div>
+      <div class="rot-item rot-left" id="rotLeftBox"><span class="rot-k">Sisa waktu aktif</span><span class="rot-v" id="rotLeft">—</span></div>
+      <div class="rot-item"><span class="rot-k">Shift dimulai</span><span class="rot-v" id="rotStart">—</span></div>
+      <div class="rot-item"><span class="rot-k">Durasi shift</span><span class="rot-v" id="rotDur">—</span></div>
+      <div class="rot-item"><span class="rot-k">Handover terakhir</span><span class="rot-v" id="rotHandover">—</span></div>
+    </div>
+    <div class="rot-bar" aria-hidden="true"><i id="rotBar"></i></div>
+  </section>
+
+  <section class="panel users-panel">
+    <div class="panel-head">
+      <div>
+        <h2>Pengguna Terdaftar</h2>
+        <p class="muted" id="usersSub">Memuat daftar pengguna…</p>
+      </div>
+      <span class="chip count" id="usersCount">0 akun</span>
+    </div>
+    <div id="usersList" class="users-list"></div>
+  </section>
+
+  <footer class="foot">
+    <div class="foot-meta">
+      <span id="footSync">Sinkron: —</span>
+      <span class="dot-sep">•</span>
+      <span id="footMode">Mode: —</span>
+    </div>
+    <a id="dashLink" class="cta cta-soft" href="#" target="_blank" rel="noopener">Buka Web Dashboard (login)</a>
+  </footer>
+</div>
+<script>window.__SV_BOOT__ = /*__SV_BOOT__*/null;</script>
+<script>
+(function(){
+'use strict';
+var BOOT = window.__SV_BOOT__ || null;
+var appEl = document.getElementById('app');
+if (!BOOT) {
+  appEl.innerHTML = '<div style="padding:24px;color:#fecdd3;font-size:14px;line-height:1.6">Data kartu tidak ditemukan. Ketik <b>.sv</b> lagi di chat pribadi owner.</div>';
+  return;
+}
+var MODE = BOOT.mode === 'web' ? 'web' : 'card';
+document.body.classList.add(MODE === 'web' ? 'mode-web' : 'mode-card');
+
+var $ = function (sel, root) { return (root || document).querySelector(sel); };
+var VPS_ORDER = ['vps-bot', 'vps-insta', 'vps-insta-2', 'vps-insta-3', 'vps-insta-4'];
+var VPS_ROLE = {
+  'vps-bot': 'Bot utama · hub sinkronisasi',
+  'vps-insta': 'Instabox 1 · worker komputasi',
+  'vps-insta-2': 'Instabox 2 · worker komputasi',
+  'vps-insta-3': 'Instabox 3 · worker komputasi',
+  'vps-insta-4': 'Instabox 4 · worker komputasi'
+};
+var GAUGE_C = 2 * Math.PI * 31;
+var state = {
+  mode: MODE,
+  baseUrl: String(BOOT.baseUrl || '').replace(/\/+$/, ''),
+  accessToken: BOOT.accessToken || '',
+  accessExp: Number(BOOT.accessExp) || 0,
+  refreshToken: BOOT.refreshToken || '',
+  refreshExp: Number(BOOT.refreshExp) || 0,
+  currentSnapshot: null,
+  transportOnline: false,
+  blocked: false,
+  authLost: false,
+  wantPolling: false,
+  ws: null,
+  wsOpened: false,
+  lastWsMsgAt: 0,
+  wsWatchTimer: null,
+  pollTimer: null,
+  pollInFlight: false,
+  pollFails: 0,
+  reconnectTimer: null,
+  backoff: 800,
+  refreshPromise: null,
+  lastDataAt: 0,
+  clockTimer: null,
+  destroyed: false
+};
+
+// ---------- Util & format ----------
+
+function esc(value) {
+  return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) {
+    return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+  });
+}
+function isNum(v) { return v != null && v !== '' && isFinite(Number(v)); }
+function clampPct(v) { return Math.max(0, Math.min(100, Number(v) || 0)); }
+function pad2(n) { return (n < 10 ? '0' : '') + n; }
+function wibParts(ts) {
+  var d = new Date(Number(ts) + 7 * 3600 * 1000);
+  return { h: pad2(d.getUTCHours()), m: pad2(d.getUTCMinutes()), s: pad2(d.getUTCSeconds()) };
+}
+function nowWib() { var p = wibParts(Date.now()); return p.h + ':' + p.m + ':' + p.s; }
+function fmtWibTime(ts) { if (!ts) return '—'; var p = wibParts(ts); return p.h + ':' + p.m + ':' + p.s + ' WIB'; }
+function fmtPct(v) { return isNum(v) ? Number(v).toFixed(1) + '%' : '—'; }
+function fmtSpeedNum(v) {
+  if (!isNum(v)) return '—';
+  var n = Number(v);
+  return n >= 100 ? String(Math.round(n)) : n.toFixed(2);
+}
+function fmtLive(v) {
+  if (!isNum(v)) return '—';
+  var n = Number(v);
+  if (n < 0.001) return '0 Kbps';
+  if (n < 1) return Math.round(n * 1000) + ' Kbps';
+  return (n >= 100 ? Math.round(n).toString() : n.toFixed(2)) + ' Mbps';
+}
+function fmtBytes(v) {
+  if (!isNum(v)) return '—';
+  var units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  var n = Number(v), i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i += 1; }
+  return (i === 0 || n >= 100 ? n.toFixed(0) : n.toFixed(1)) + ' ' + units[i];
+}
+function fmtUptime(sec) {
+  if (!isNum(sec)) return '—';
+  var s = Math.max(0, Math.round(Number(sec)));
+  var d = Math.floor(s / 86400); s %= 86400;
+  var h = Math.floor(s / 3600); s %= 3600;
+  var m = Math.floor(s / 60);
+  if (d > 0) return d + 'h ' + h + 'j';
+  if (h > 0) return h + 'j ' + m + 'm';
+  return m + 'm ' + s + 's';
+}
+function ageText(ms) {
+  var s = Math.max(0, Math.round(Number(ms) / 1000));
+  if (s < 5) return 'baru saja';
+  if (s < 60) return s + ' dtk lalu';
+  var m = Math.floor(s / 60);
+  if (m < 60) return m + ' mnt lalu';
+  return Math.floor(m / 60) + ' jam lalu';
+}
+var WIB_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+function fmtWibDate(ts) {
+  if (!ts) return '—';
+  var d = new Date(Number(ts) + 7 * 3600 * 1000);
+  return d.getUTCDate() + ' ' + WIB_MONTHS[d.getUTCMonth()] + ' ' + pad2(d.getUTCHours()) + ':' + pad2(d.getUTCMinutes()) + ' WIB';
+}
+function fmtDurMs(ms) {
+  var s = Math.max(0, Math.round(Number(ms) / 1000));
+  var d = Math.floor(s / 86400); s %= 86400;
+  var h = Math.floor(s / 3600); s %= 3600;
+  var m = Math.floor(s / 60); s %= 60;
+  if (d > 0) return d + 'h ' + h + 'j ' + m + 'm';
+  if (h > 0) return h + 'j ' + m + 'm ' + pad2(s) + 's';
+  if (m > 0) return m + 'm ' + pad2(s) + 's';
+  return s + 's';
+}
+function gaugeColor(kind, pct) {
+  var base = kind === 'cpu' ? '#22d3ee' : kind === 'ram' ? '#a78bfa' : '#34d399';
+  if (!isNum(pct)) return base;
+  if (Number(pct) >= 90) return '#fb7185';
+  if (Number(pct) >= 75) return '#fbbf24';
+  return base;
+}
+
+var clockEl = $('#clock');
+var connBadge = $('#connBadge');
+var connText = $('#connText');
+var blockedBanner = $('#blockedBanner');
+var bannerTitle = $('#bannerTitle');
+var bannerText = $('#bannerText');
+var bannerLink = $('#bannerLink');
+var dashLink = $('#dashLink');
+var logoutBtn = $('#logoutBtn');
+var footSync = $('#footSync');
+var footMode = $('#footMode');
+var vpsGrid = $('#vpsGrid');
+var usersList = $('#usersList');
+var usersCount = $('#usersCount');
+var usersSub = $('#usersSub');
+var rotEl = {
+  chip: $('#rotChip'), sub: $('#rotSub'), active: $('#rotActive'), nextAt: $('#rotNextAt'),
+  leftBox: $('#rotLeftBox'), left: $('#rotLeft'), start: $('#rotStart'), dur: $('#rotDur'),
+  handover: $('#rotHandover'), bar: $('#rotBar')
+};
+
+function setConn(kind, text) {
+  connBadge.className = 'conn conn-' + kind;
+  connText.textContent = text;
+}
+function setModeText(mode) {
+  var map = {
+    wss: 'Mode: WSS realtime (1 dtk)',
+    fetch: 'Mode: Fallback fetch (2 dtk)',
+    mixed: 'Mode: WSS + fallback fetch 2 dtk',
+    offline: 'Mode: Offline — data terakhir ditampilkan'
+  };
+  footMode.textContent = map[mode] || ('Mode: ' + mode);
+}
+function defaultDashboardUrl() {
+  if (MODE === 'web') return '/login';
+  return BOOT.autoLoginUrl || BOOT.dashboardUrl || '#';
+}
+function setBlocked(show, title, text) {
+  state.blocked = !!show;
+  blockedBanner.hidden = !show;
+  if (show) {
+    bannerTitle.textContent = title || 'Akses real-time di kartu diblokir.';
+    bannerText.textContent = text || 'WebSocket & fetch tidak dapat menjangkau server. Buka dashboard web (login) untuk data langsung.';
+    bannerLink.href = defaultDashboardUrl();
+    bannerLink.textContent = MODE === 'web' ? 'Login ulang' : 'Buka Dashboard (login)';
+  }
+}
+function setTransport(online, reason) {
+  state.transportOnline = !!online;
+  renderData(state.currentSnapshot || { vps: {} }, false);
+}
+
+// ---------- Kartu VPS shell ----------
+
+var cardRefs = {};
+
+function buildVpsShell(id) {
+  var el = document.createElement('article');
+  el.className = 'vps-card is-wait';
+  el.dataset.id = id;
+  el.innerHTML =
+    '<div class="vps-head">' +
+      '<div class="vps-id"><span class="status-dot"></span><div><h2 class="vps-name">' + esc(id) + '</h2><div class="vps-os" data-f="os">' + esc(VPS_ROLE[id] || '') + '</div></div></div>' +
+      '<div class="vps-state"><span class="state-pill" data-f="statePill">MENUNGGU</span><span class="vps-last" data-f="lastSeen">Belum ada data</span></div>' +
+    '</div>' +
+    '<div class="gauges">' +
+      '<div class="gauge-box"><div class="gauge-wrap">' +
+        '<svg class="gauge" viewBox="0 0 80 80" aria-hidden="true"><circle class="g-track" cx="40" cy="40" r="31"></circle><circle class="g-fill g-cpu" data-g="cpu" cx="40" cy="40" r="31"></circle></svg>' +
+        '<div class="g-center"><span class="g-val" data-f="cpuVal">—</span><span class="g-unit">%</span></div>' +
+      '</div><div class="g-label">CPU</div><div class="g-sub" data-f="cpuSub">—</div></div>' +
+      '<div class="gauge-box"><div class="gauge-wrap">' +
+        '<svg class="gauge" viewBox="0 0 80 80" aria-hidden="true"><circle class="g-track" cx="40" cy="40" r="31"></circle><circle class="g-fill g-ram" data-g="ram" cx="40" cy="40" r="31"></circle></svg>' +
+        '<div class="g-center"><span class="g-val" data-f="ramVal">—</span><span class="g-unit">%</span></div>' +
+      '</div><div class="g-label">RAM</div><div class="g-sub" data-f="ramSub">—</div></div>' +
+      '<div class="gauge-box"><div class="gauge-wrap">' +
+        '<svg class="gauge" viewBox="0 0 80 80" aria-hidden="true"><circle class="g-track" cx="40" cy="40" r="31"></circle><circle class="g-fill g-disk" data-g="disk" cx="40" cy="40" r="31"></circle></svg>' +
+        '<div class="g-center"><span class="g-val" data-f="diskVal">—</span><span class="g-unit">%</span></div>' +
+      '</div><div class="g-label">Disk</div><div class="g-sub" data-f="diskSub">—</div></div>' +
+    '</div>' +
+    '<div class="quick-row">' +
+      '<div class="mini"><span class="mini-k">Load avg</span><span class="mini-v" data-f="load">—</span></div>' +
+      '<div class="mini"><span class="mini-k">Core</span><span class="mini-v" data-f="cores">—</span></div>' +
+      '<div class="mini"><span class="mini-k">Uptime</span><span class="mini-v" data-f="uptime">—</span></div>' +
+    '</div>' +
+    '<div class="net-grid">' +
+      '<div class="net-tile">' +
+        '<div class="tile-head"><span>SPEEDTEST CLOUDFLARE</span><span class="tile-badge" data-f="speedAge">—</span></div>' +
+        '<div class="speed-row">' +
+          '<div class="speed-item"><span class="arrow down">▼</span><div><div class="speed-val" data-f="spdl">—</div><div class="speed-lbl">Unduh · Mbps</div></div></div>' +
+          '<div class="speed-item"><span class="arrow up">▲</span><div><div class="speed-val" data-f="spul">—</div><div class="speed-lbl">Unggah · Mbps</div></div></div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="net-tile">' +
+        '<div class="tile-head"><span>TRAFIK LANGSUNG</span><span class="tile-badge" data-f="liveBadge">1 dtk</span></div>' +
+        '<div class="live-row">' +
+          '<div class="live-item"><span class="live-k down-k">▼ RX (unduh)</span><span class="live-v" data-f="rxlive">—</span></div>' +
+          '<div class="live-item"><span class="live-k up-k">▲ TX (unggah)</span><span class="live-v" data-f="txlive">—</span></div>' +
+        '</div>' +
+        '<div class="spark-wrap"><canvas class="spark" data-f="spark"></canvas><div class="spark-legend"><span class="lg lg-rx">RX</span><span class="lg lg-tx">TX</span></div></div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="bw-row">' +
+      '<div class="bw-item"><span class="bw-k">Bandwidth masuk (total)</span><span class="bw-v" data-f="rxTotal">—</span></div>' +
+      '<div class="bw-item"><span class="bw-k">Bandwidth keluar (total)</span><span class="bw-v" data-f="txTotal">—</span></div>' +
+    '</div>' +
+    '<div class="sub-block"><div class="sub-head"><h3>Layanan berjalan</h3><span class="muted" data-f="svcSummary">—</span></div><div class="svc-groups" data-f="services"><div class="svc-empty">Menunggu data layanan (interval 5 detik)…</div></div></div>' +
+    '<div class="sub-block"><div class="sub-head"><h3>Proses teratas</h3><span class="muted" data-f="procSummary">—</span></div><div class="proc-list" data-f="procs"><div class="svc-empty">Menunggu data proses (interval 5 detik)…</div></div></div>';
+  var refs = { el: el, sparkHist: [], lastSparkAt: 0, anim: {}, animState: {}, svcSig: '', procSig: '' };
+  var nodes = el.querySelectorAll('[data-f]');
+  for (var i = 0; i < nodes.length; i++) refs[nodes[i].dataset.f] = nodes[i];
+  refs.gCpu = el.querySelector('[data-g="cpu"]');
+  refs.gRam = el.querySelector('[data-g="ram"]');
+  refs.gDisk = el.querySelector('[data-g="disk"]');
+  cardRefs[id] = refs;
+  vpsGrid.appendChild(el);
+  return refs;
+}
+
+VPS_ORDER.forEach(buildVpsShell);
+
+// ---------- Animasi angka & gauge ----------
+
+function animateNumber(refs, key, target, formatter, duration) {
+  var el = refs[key];
+  if (!el) return;
+  var dur = duration || 420;
+  var hasTarget = isNum(target);
+  if (!hasTarget) {
+    if (refs.anim[key]) cancelAnimationFrame(refs.anim[key]);
+    refs.anim[key] = null;
+    refs.animState[key] = null;
+    el.textContent = '—';
+    return;
+  }
+  var val = Number(target);
+  var prev = refs.animState[key];
+  if (prev != null && Math.abs(prev - val) < 0.005) {
+    el.textContent = formatter(val);
+    return;
+  }
+  if (prev == null || document.hidden) {
+    refs.animState[key] = val;
+    el.textContent = formatter(val);
+    return;
+  }
+  var from = prev;
+  var start = performance.now();
+  if (refs.anim[key]) cancelAnimationFrame(refs.anim[key]);
+  function step(now) {
+    if (document.hidden) {
+      refs.animState[key] = val;
+      refs.anim[key] = null;
+      el.textContent = formatter(val);
+      return;
+    }
+    var t = Math.min(1, (now - start) / dur);
+    var e = 1 - Math.pow(1 - t, 3);
+    var cur = from + (val - from) * e;
+    el.textContent = formatter(cur);
+    if (t < 1) refs.anim[key] = requestAnimationFrame(step);
+    else {
+      refs.animState[key] = val;
+      refs.anim[key] = null;
+      el.textContent = formatter(val);
+    }
+  }
+  refs.anim[key] = requestAnimationFrame(step);
+}
+function setGauge(refs, kind, pct) {
+  var circle = kind === 'cpu' ? refs.gCpu : kind === 'ram' ? refs.gRam : refs.gDisk;
+  if (!circle) return;
+  var p = isNum(pct) ? clampPct(pct) : 0;
+  circle.style.strokeDashoffset = String(GAUGE_C * (1 - p / 100));
+  circle.style.stroke = gaugeColor(kind, pct);
+}
+
+// ---------- Sparkline canvas ----------
+
+function drawSpark(id) {
+  var refs = cardRefs[id];
+  var canvas = refs && refs.spark;
+  if (!canvas) return;
+  var rect = canvas.getBoundingClientRect();
+  var w = Math.floor(rect.width);
+  var h = Math.floor(rect.height) || 46;
+  if (w < 10) return;
+  var dpr = Math.min(2, window.devicePixelRatio || 1);
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+  }
+  var ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  // grid
+  ctx.strokeStyle = 'rgba(148,163,184,.1)';
+  ctx.lineWidth = 1;
+  for (var g = 1; g <= 2; g++) {
+    var gy = Math.round((h * g) / 3) + 0.5;
+    ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(w, gy); ctx.stroke();
+  }
+  var hist = refs.sparkHist || [];
+  if (!hist.length) return;
+  var maxVal = 0.5;
+  for (var i = 0; i < hist.length; i++) {
+    if (hist[i].rx > maxVal) maxVal = hist[i].rx;
+    if (hist[i].tx > maxVal) maxVal = hist[i].tx;
+  }
+  maxVal *= 1.22;
+  var N = 60;
+  var stepX = w / (N - 1);
+  var startIdx = N - hist.length;
+  function px(idx) { return (startIdx + idx) * stepX; }
+  function py(val) { return h - 3 - Math.min(1, val / maxVal) * (h - 8); }
+  // area RX
+  var grad = ctx.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0, 'rgba(34,211,238,.22)');
+  grad.addColorStop(1, 'rgba(34,211,238,0)');
+  ctx.beginPath();
+  ctx.moveTo(px(0), h);
+  for (var a = 0; a < hist.length; a++) ctx.lineTo(px(a), py(hist[a].rx));
+  ctx.lineTo(px(hist.length - 1), h);
+  ctx.closePath();
+  ctx.fillStyle = grad;
+  ctx.fill();
+  // TX line
+  ctx.beginPath();
+  for (var t = 0; t < hist.length; t++) {
+    var tx = px(t), ty = py(hist[t].tx);
+    if (t === 0) ctx.moveTo(tx, ty); else ctx.lineTo(tx, ty);
+  }
+  ctx.strokeStyle = '#a78bfa';
+  ctx.lineWidth = 1.5;
+  ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  ctx.stroke();
+  // RX line
+  ctx.beginPath();
+  for (var r = 0; r < hist.length; r++) {
+    var rx = px(r), ry = py(hist[r].rx);
+    if (r === 0) ctx.moveTo(rx, ry); else ctx.lineTo(rx, ry);
+  }
+  ctx.strokeStyle = '#22d3ee';
+  ctx.lineWidth = 1.7;
+  ctx.stroke();
+  // dots
+  var last = hist.length - 1;
+  ctx.fillStyle = '#22d3ee';
+  ctx.beginPath(); ctx.arc(px(last), py(hist[last].rx), 2, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#a78bfa';
+  ctx.beginPath(); ctx.arc(px(last), py(hist[last].tx), 2, 0, Math.PI * 2); ctx.fill();
+}
+function resizeCanvases() {
+  for (var i = 0; i < VPS_ORDER.length; i++) drawSpark(VPS_ORDER[i]);
+}
+
+// ---------- Render layanan / proses / pengguna ----------
+
+function shortStatus(text) {
+  var s = String(text || '');
+  if (/^up\b/i.test(s)) return 'up';
+  if (/^exited/i.test(s)) return 'exited';
+  if (/^restarting/i.test(s)) return 'restart';
+  return s.split(/\s+/)[0].slice(0, 10);
+}
+function renderServices(refs, slow) {
+  var svc = slow && slow.services;
+  if (!svc) {
+    refs.svcSummary.textContent = '—';
+    if (refs.svcSig !== 'empty') {
+      refs.svcSig = 'empty';
+      refs.services.innerHTML = '<div class="svc-empty">Menunggu data layanan (interval 5 detik)…</div>';
+    }
+    return;
+  }
+  var sig = JSON.stringify(svc);
+  if (sig === refs.svcSig) return;
+  refs.svcSig = sig;
+  var sys = Array.isArray(svc.system) ? svc.system : [];
+  var docker = svc.docker || {};
+  var pm2 = svc.pm2 || {};
+  var parts = [(svc.systemTotal || sys.length) + ' ' + (svc.init || 'init')];
+  if (docker.available) parts.push((docker.items ? docker.items.length : 0) + ' docker');
+  if (pm2.available) parts.push((pm2.items ? pm2.items.length : 0) + ' pm2');
+  refs.svcSummary.textContent = parts.join(' · ');
+  var html = '';
+  html += '<div class="svc-group"><div class="svc-title"><span>' + esc(svc.init || 'init') + '</span><em>' + esc(svc.systemTotal != null ? svc.systemTotal : sys.length) + '</em></div><div class="chips">';
+  if (sys.length) {
+    for (var i = 0; i < Math.min(sys.length, 12); i++) html += '<span class="chip sys" title="' + esc(sys[i]) + '">' + esc(sys[i]) + '</span>';
+    if (sys.length > 12) html += '<span class="chip dim">+' + (sys.length - 12) + ' lainnya</span>';
+  } else {
+    html += '<span class="svc-empty">Tidak ada layanan yang terbaca</span>';
+  }
+  html += '</div></div>';
+  html += '<div class="svc-group"><div class="svc-title"><span>Docker</span><em>' + (docker.available ? esc((docker.items || []).length) : '—') + '</em></div><div class="chips">';
+  if (docker.available && docker.items && docker.items.length) {
+    var dItems = docker.items.slice(0, 6);
+    for (var d = 0; d < dItems.length; d++) {
+      html += '<span class="chip docker" title="' + esc(dItems[d].image + ' · ' + dItems[d].status) + '">' + esc(dItems[d].name) + ' <small>' + esc(shortStatus(dItems[d].status)) + '</small></span>';
+    }
+    if (docker.items.length > 6) html += '<span class="chip dim">+' + (docker.items.length - 6) + '</span>';
+  } else if (docker.available) {
+    html += '<span class="svc-empty">Tidak ada container berjalan</span>';
+  } else {
+    html += '<span class="svc-empty">Docker tidak terdeteksi di VPS ini</span>';
+  }
+  html += '</div></div>';
+  html += '<div class="svc-group"><div class="svc-title"><span>PM2</span><em>' + (pm2.available ? esc((pm2.items || []).length) : '—') + '</em></div><div class="chips">';
+  if (pm2.available && pm2.items && pm2.items.length) {
+    var pItems = pm2.items.slice(0, 6);
+    for (var p = 0; p < pItems.length; p++) {
+      html += '<span class="chip pm2" title="' + esc(pItems[p].name + ' · ' + pItems[p].status) + '">' + esc(pItems[p].name) + ' <small>' + esc(pItems[p].status) + '</small></span>';
+    }
+  } else if (pm2.available) {
+    html += '<span class="svc-empty">Tidak ada proses PM2</span>';
+  } else {
+    html += '<span class="svc-empty">PM2 tidak terdeteksi di VPS ini</span>';
+  }
+  html += '</div></div>';
+  refs.services.innerHTML = html;
+}
+function procColor(cpu) {
+  if (cpu >= 70) return '#fb7185';
+  if (cpu >= 35) return '#fbbf24';
+  return '#22d3ee';
+}
+function renderProcesses(refs, slow) {
+  var procs = slow && Array.isArray(slow.processes) ? slow.processes : [];
+  if (!slow) {
+    refs.procSummary.textContent = '—';
+    if (refs.procSig !== 'empty') {
+      refs.procSig = 'empty';
+      refs.procs.innerHTML = '<div class="svc-empty">Menunggu data proses (interval 5 detik)…</div>';
+    }
+    return;
+  }
+  var sig = JSON.stringify(procs);
+  if (sig === refs.procSig) return;
+  refs.procSig = sig;
+  if (!procs.length) {
+    refs.procSummary.textContent = '0 proses';
+    refs.procs.innerHTML = '<div class="svc-empty">Tidak ada proses yang terbaca.</div>';
+    return;
+  }
+  var top = procs.slice(0, 6);
+  refs.procSummary.textContent = 'top ' + top.length + ' · CPU / RAM';
+  var html = '';
+  for (var i = 0; i < top.length; i++) {
+    var p = top[i];
+    var cpu = isNum(p.cpu) ? Number(p.cpu) : 0;
+    var w = Math.max(2, clampPct(cpu));
+    var cmd = p.cmd || p.name || '';
+    html += '<div class="proc-row">' +
+      '<div class="proc-name" title="' + esc(cmd) + '">' + esc(p.name || 'proses') + '<span>#' + esc(p.pid) + '</span></div>' +
+      '<div class="proc-bar"><i style="width:' + w.toFixed(1) + '%;background:' + procColor(cpu) + '"></i></div>' +
+      '<div class="proc-meta"><b>' + esc(cpu.toFixed(1)) + '%</b><span>' + esc(isNum(p.memMb) ? Number(p.memMb).toFixed(1) + ' MB' : '—') + '</span></div>' +
+    '</div>';
+  }
+  refs.procs.innerHTML = html;
+}
+var usersSig = '';
+function renderUsers(users) {
+  var list = Array.isArray(users) ? users : [];
+  var sig = JSON.stringify(list);
+  if (sig === usersSig) return;
+  usersSig = sig;
+  usersCount.textContent = list.length + ' akun';
+  usersSub.textContent = list.length ? 'Nomor HP + nickname WhatsApp pengguna yang diizinkan' : 'Belum ada pengguna terdaftar';
+  if (!list.length) {
+    usersList.innerHTML = '<div class="svc-empty">Belum ada pengguna terdaftar.</div>';
+    return;
+  }
+  var html = '';
+  for (var i = 0; i < list.length; i++) {
+    var u = list[i];
+    var displayName = String(u.name || u.pushName || (u.isOwner ? 'Fiqi' : '') || '—');
+    var push = String(u.pushName || '').trim();
+    var nick = '';
+    if (push && push.toLowerCase() !== displayName.toLowerCase()) nick = '<span class="nick">' + esc(push) + '</span>';
+    else if (!push && u.nickname && String(u.nickname).toLowerCase() !== displayName.toLowerCase()) nick = '<span class="nick">' + esc(u.nickname) + '</span>';
+    var badge = u.isOwner ? '<span class="badge owner">OWNER</span>' : (u.isBot ? '<span class="badge bot">BOT</span>' : '');
+    var initial = displayName.trim().charAt(0).toUpperCase() || '?';
+    var avatarCls = 'avatar' + (u.isOwner ? ' owner' : u.isBot ? ' bot' : '');
+    html += '<div class="user-row"><div class="' + avatarCls + '">' + esc(initial) + '</div>' +
+      '<div class="user-main"><div class="user-name">' + esc(displayName) + nick + badge + '</div>' +
+      '<div class="user-phone">' + esc(u.number || '—') + '</div></div></div>';
+  }
+  usersList.innerHTML = html;
+}
+
+// ---------- Panel rotasi Instabox ----------
+
+var rotSig = {};
+function rotSet(el, prop, val) {
+  if (!el) return;
+  var key = el.id + ':' + prop;
+  if (rotSig[key] === val) return;
+  rotSig[key] = val;
+  if (prop === 'text') el.textContent = val;
+  else if (prop === 'cls') el.className = val;
+  else if (prop === 'width') el.style.width = val;
+}
+function renderRotasi(pool, now) {
+  var el = rotEl;
+  if (!el || !el.chip) return;
+  now = now || Date.now();
+  var p = pool && typeof pool === 'object' ? pool : null;
+  var ends = p && isNum(p.shiftEndsAt) ? Number(p.shiftEndsAt) : 0;
+  if (!p || !ends) {
+    rotSet(el.chip, 'text', 'TANPA DATA');
+    rotSet(el.chip, 'cls', 'chip rot-dim');
+    rotSet(el.sub, 'text', p ? 'Jadwal rotasi belum tersedia dari pool Instabox.' : 'Menunggu data pool Instabox…');
+    rotSet(el.active, 'text', p && p.activeId ? p.activeId : '—');
+    rotSet(el.nextAt, 'text', '—');
+    rotSet(el.left, 'text', '—');
+    rotSet(el.leftBox, 'cls', 'rot-item rot-left');
+    rotSet(el.start, 'text', '—');
+    rotSet(el.dur, 'text', '—');
+    rotSet(el.handover, 'text', '—');
+    rotSet(el.bar, 'width', '0%');
+    rotSet(el.bar, 'cls', '');
+    return;
+  }
+  var started = isNum(p.shiftStartedAt) ? Number(p.shiftStartedAt) : 0;
+  var shiftMs = isNum(p.shiftMs) && Number(p.shiftMs) > 0 ? Number(p.shiftMs) : (started && ends > started ? ends - started : 0);
+  var left = ends - now;
+  var draining = !!(p.drainingId && p.drainingId === p.activeId);
+  var overdue = left <= 0;
+  var warn = !overdue && left <= 15 * 60 * 1000;
+  var level = overdue ? 'due' : (warn ? 'warn' : '');
+  var chipText, chipCls, leftText;
+  if (draining) {
+    chipText = 'ROTASI BERLANGSUNG';
+    chipCls = 'chip rot-due';
+    leftText = overdue ? 'rotasi…' : fmtDurMs(left);
+  } else if (overdue) {
+    chipText = 'MENUNGGU ROTASI';
+    chipCls = 'chip rot-due';
+    leftText = 'lewat ' + fmtDurMs(-left);
+  } else if (warn) {
+    chipText = 'SEGERA ROTASI';
+    chipCls = 'chip rot-warn';
+    leftText = fmtDurMs(left);
+  } else {
+    chipText = 'TERJADWAL';
+    chipCls = 'chip rot-ok';
+    leftText = fmtDurMs(left);
+  }
+  rotSet(el.chip, 'text', chipText);
+  rotSet(el.chip, 'cls', chipCls);
+  rotSet(el.active, 'text', p.activeId || '—');
+  rotSet(el.nextAt, 'text', fmtWibDate(ends));
+  rotSet(el.left, 'text', leftText);
+  rotSet(el.leftBox, 'cls', 'rot-item rot-left' + (level ? ' ' + level : ''));
+  rotSet(el.start, 'text', started ? fmtWibDate(started) : '—');
+  rotSet(el.dur, 'text', shiftMs ? fmtDurMs(shiftMs) : '—');
+  var h = p.lastHandover;
+  if (h && h.to) {
+    rotSet(el.handover, 'text', (h.from || '—') + ' → ' + h.to + (h.mode ? ' · ' + h.mode : '') + (h.at ? ' · ' + fmtWibDate(h.at) : ''));
+  } else {
+    rotSet(el.handover, 'text', '—');
+  }
+  var pct = 0;
+  if (started && shiftMs > 0) pct = Math.max(0, Math.min(100, ((now - started) / shiftMs) * 100));
+  else if (started && ends > started) pct = Math.max(0, Math.min(100, ((now - started) / (ends - started)) * 100));
+  rotSet(el.bar, 'width', pct.toFixed(1) + '%');
+  rotSet(el.bar, 'cls', level);
+  var upd = isNum(p.updatedAt) && p.updatedAt ? Number(p.updatedAt) : 0;
+  var subText = 'Rotasi otomatis supervisor' + (upd ? ' · data pool ' + fmtWibTime(upd) + ' (' + ageText(now - upd) + ')' : '');
+  if (p.syncError) subText += ' · sync error: ' + p.syncError;
+  rotSet(el.sub, 'text', subText);
+}
+
+// ---------- Update kartu VPS ----------
+
+function updateVps(id, vps, transportOnline, now, sample) {
+  var refs = cardRefs[id];
+  if (!refs) return;
+  var v = vps || null;
+  var f = v && v.fast ? v.fast : null;
+  var slow = v && v.slow ? v.slow : null;
+  var live = !!(transportOnline && v && v.online);
+  var hasData = !!(v && (v.fast || v.slow || v.lastSeen));
+  var pool = v && v.pool ? v.pool : null;
+  var status = pool && pool.status ? pool.status : null;
+  if (!hasData && !live) status = 'MENUNGGU';
+  else if (!status) status = live ? 'AKTIF' : 'OFFLINE';
+  refs.el.classList.toggle('is-online', status === 'AKTIF');
+  refs.el.classList.toggle('is-standby', status === 'STANDBY');
+  refs.el.classList.toggle('is-cooldown', status === 'COOLDOWN');
+  refs.el.classList.toggle('is-offline', status === 'OFFLINE');
+  refs.el.classList.toggle('is-wait', status === 'MENUNGGU');
+  refs.el.dataset.status = status;
+
+  refs.statePill.textContent = status;
+  if (status === 'COOLDOWN' && pool && pool.cooldownUntil) refs.lastSeen.textContent = 'Wake ' + fmtWibTime(pool.cooldownUntil);
+  else if (live) refs.lastSeen.textContent = 'Update ' + fmtWibTime(v.lastSeen || now);
+  else if (v && v.lastSeen) refs.lastSeen.textContent = 'Data terakhir ' + fmtWibTime(v.lastSeen);
+  else refs.lastSeen.textContent = 'Belum ada data';
+
+  if (f) {
+    var osLine = (f.os || 'Linux') + ' · ' + (f.hostname || id) + (f.kernel ? ' · kernel ' + f.kernel : '');
+    refs.os.textContent = osLine;
+    refs.os.title = osLine;
+  } else {
+    refs.os.textContent = VPS_ROLE[id] || id;
+    refs.os.title = '';
+  }
+
+  var cpu = f && isNum(f.cpuPct) ? Number(f.cpuPct) : null;
+  var memPct = f && f.mem && isNum(f.mem.pct) ? Number(f.mem.pct) : null;
+  var disk0 = slow && slow.disks && slow.disks[0] ? slow.disks[0] : null;
+  var diskPct = disk0 && isNum(disk0.pct) ? Number(disk0.pct) : null;
+
+  setGauge(refs, 'cpu', cpu);
+  setGauge(refs, 'ram', memPct);
+  setGauge(refs, 'disk', diskPct);
+  animateNumber(refs, 'cpuVal', cpu, fmtSpeedNum);
+  animateNumber(refs, 'ramVal', memPct, fmtSpeedNum);
+  animateNumber(refs, 'diskVal', diskPct, fmtSpeedNum);
+
+  refs.cpuSub.textContent = f && Array.isArray(f.load) && isNum(f.load[0]) ? 'load ' + Number(f.load[0]).toFixed(2) : '—';
+  refs.ramSub.textContent = f && f.mem && isNum(f.mem.used) && isNum(f.mem.total) ? fmtBytes(f.mem.used) + ' / ' + fmtBytes(f.mem.total) : '—';
+  refs.diskSub.textContent = disk0 && isNum(disk0.used) && isNum(disk0.total) ? fmtBytes(disk0.used) + ' / ' + fmtBytes(disk0.total) : '—';
+
+  refs.load.textContent = f && Array.isArray(f.load) ? f.load.slice(0, 3).map(function (x) { return Number(x).toFixed(2); }).join(' ') : '—';
+  refs.cores.textContent = f && isNum(f.cores) ? f.cores + ' vCPU' : '—';
+  refs.uptime.textContent = f && isNum(f.uptimeSec) ? fmtUptime(f.uptimeSec) : '—';
+
+  var sp = f && f.speed ? f.speed : null;
+  if (sp && isNum(sp.dl)) animateNumber(refs, 'spdl', Number(sp.dl), fmtSpeedNum); else animateNumber(refs, 'spdl', null, fmtSpeedNum);
+  if (sp && isNum(sp.ul)) animateNumber(refs, 'spul', Number(sp.ul), fmtSpeedNum); else animateNumber(refs, 'spul', null, fmtSpeedNum);
+  if (sp && sp.ts) refs.speedAge.textContent = 'diperbarui ' + ageText(now - Number(sp.ts));
+  else if (f && f.speedRunning) refs.speedAge.textContent = 'mengukur…';
+  else refs.speedAge.textContent = 'belum ada';
+
+  var rxRate = f && f.net && isNum(f.net.rxRateMbps) ? Number(f.net.rxRateMbps) : null;
+  var txRate = f && f.net && isNum(f.net.txRateMbps) ? Number(f.net.txRateMbps) : null;
+  if (rxRate != null) animateNumber(refs, 'rxlive', rxRate, fmtLive); else animateNumber(refs, 'rxlive', null, fmtLive);
+  if (txRate != null) animateNumber(refs, 'txlive', txRate, fmtLive); else animateNumber(refs, 'txlive', null, fmtLive);
+  refs.liveBadge.textContent = live ? '1 dtk' : 'terakhir';
+  refs.rxTotal.textContent = f && f.net ? fmtBytes(f.net.rx) : '—';
+  refs.txTotal.textContent = f && f.net ? fmtBytes(f.net.tx) : '—';
+
+  if (sample && live && rxRate != null && txRate != null && now - refs.lastSparkAt >= 850) {
+    refs.lastSparkAt = now;
+    refs.sparkHist.push({ rx: rxRate, tx: txRate });
+    if (refs.sparkHist.length > 60) refs.sparkHist.shift();
+  }
+  drawSpark(id);
+
+  renderServices(refs, slow);
+  renderProcesses(refs, slow);
+}
+
+function renderData(snapshot, sample) {
+  var now = Date.now();
+  var vps = snapshot && snapshot.vps ? snapshot.vps : {};
+  for (var i = 0; i < VPS_ORDER.length; i++) {
+    updateVps(VPS_ORDER[i], vps[VPS_ORDER[i]] || null, state.transportOnline, now, !!sample);
+  }
+  if (snapshot && snapshot.users) renderUsers(snapshot.users);
+  renderRotasi(snapshot && snapshot.pool, now);
+}
+function applySnapshot(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object' || !snapshot.vps) return;
+  state.currentSnapshot = snapshot;
+  state.lastDataAt = Date.now();
+  state.transportOnline = true;
+  renderData(snapshot, true);
+  footSync.textContent = 'Sinkron ' + fmtWibTime(Date.now());
+}
+function applyInitial(snapshot) {
+  if (!snapshot) return;
+  state.currentSnapshot = snapshot;
+  state.lastDataAt = snapshot.ts || Number(BOOT.builtAt) || Date.now();
+  state.transportOnline = false;
+  renderData(snapshot, false);
+  footSync.textContent = 'Data awal ' + fmtWibTime(state.lastDataAt);
+}
+
+// ---------- Jaringan: token, WebSocket, fallback fetch ----------
+
+function apiUrl(path) { return MODE === 'web' ? path : state.baseUrl + path; }
+function wsUrlWith(token) {
+  var origin;
+  if (MODE === 'web') origin = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host;
+  else origin = state.baseUrl.replace(/^http/i, 'ws');
+  return origin + '/ws?token=' + encodeURIComponent(token);
+}
+function fetchTimeout(url, opts, ms) {
+  opts = opts || {};
+  if (typeof AbortController === 'undefined') return fetch(url, opts);
+  var ctl = new AbortController();
+  opts.signal = ctl.signal;
+  var timer = setTimeout(function () { try { ctl.abort(); } catch (e) {} }, ms || 5000);
+  return fetch(url, opts).then(function (res) { clearTimeout(timer); return res; }, function (err) { clearTimeout(timer); throw err; });
+}
+function stopPolling() {
+  if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
+}
+function onAuthLost(message) {
+  if (state.authLost) return;
+  state.authLost = true;
+  state.wantPolling = false;
+  stopPolling();
+  if (state.reconnectTimer) { clearTimeout(state.reconnectTimer); state.reconnectTimer = null; }
+  var ws = state.ws; state.ws = null;
+  if (ws) { try { ws.close(); } catch (e) {} }
+  if (MODE === 'web') { location.href = '/login'; return; }
+  setTransport(false, 'Sesi berakhir');
+  setConn('offline', 'OFFLINE · sesi berakhir');
+  setModeText('offline');
+  setBlocked(true, 'Sesi kartu berakhir atau dicabut.', message || 'Ketik .sv lagi untuk kartu baru, atau buka dashboard web (login).');
+}
+function ensureAccess(force) {
+  if (MODE === 'web') {
+    return fetchTimeout('/api/ws-ticket', { credentials: 'same-origin', cache: 'no-store' }, 5000).then(function (res) {
+      if (res.status === 401) { onAuthLost('Sesi login berakhir. Silakan login ulang.'); return null; }
+      if (!res.ok) throw new Error('tiket HTTP ' + res.status);
+      return res.json().then(function (d) { return d && d.token ? d.token : null; });
+    }).catch(function () { return null; });
+  }
+  var now = Date.now();
+  if (!force && state.accessToken && state.accessExp - 5000 > now) return Promise.resolve(state.accessToken);
+  if (state.refreshPromise) return state.refreshPromise;
+  if (!state.refreshToken || state.refreshExp - 1000 <= now) {
+    onAuthLost('Sesi kartu sudah berakhir. Ketik .sv lagi atau buka dashboard web (login).');
+    return Promise.resolve(null);
+  }
+  state.refreshPromise = fetchTimeout(state.baseUrl + '/api/token/refresh', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ refreshToken: state.refreshToken }),
+    cache: 'no-store'
+  }, 5000).then(function (res) {
+    if (res.status === 401 || res.status === 403) {
+      onAuthLost('Sesi kartu sudah dicabut atau berakhir. Ketik .sv lagi atau buka dashboard web (login).');
+      return null;
+    }
+    if (!res.ok) throw new Error('refresh HTTP ' + res.status);
+    return res.json().then(function (d) {
+      if (!d || !d.token) throw new Error('refresh tanpa token');
+      state.accessToken = d.token;
+      state.accessExp = Number(d.exp) || (Date.now() + (Number(d.ttl) || 300) * 1000);
+      return state.accessToken;
+    });
+  }).catch(function () { return null; }).then(function (value) {
+    state.refreshPromise = null;
+    return value;
+  });
+  return state.refreshPromise;
+}
+
+function pollOnce() {
+  if (state.authLost || state.destroyed || document.hidden || state.pollInFlight) return;
+  state.pollInFlight = true;
+  (function () {
+    var token = null;
+    var p;
+    if (MODE === 'card') {
+      p = ensureAccess(false).then(function (t) {
+        token = t;
+        if (!token) { if (state.authLost) return null; throw new Error('token belum tersedia'); }
+        return fetchTimeout(apiUrl('/api/metrics'), {
+          method: 'GET', headers: { Authorization: 'Bearer ' + token }, credentials: 'omit', cache: 'no-store'
+        }, 4500);
+      });
+    } else {
+      if (state.authLost) return Promise.resolve(null);
+      p = fetchTimeout(apiUrl('/api/metrics'), { method: 'GET', credentials: 'same-origin', cache: 'no-store' }, 4500);
+    }
+    return p.then(function (res) {
+      if (!res) return null;
+      if (res.status === 401) {
+        if (MODE === 'web') { onAuthLost('Sesi login berakhir.'); return null; }
+        return ensureAccess(true).then(function (fresh) {
+          if (!fresh) { if (state.authLost) return null; throw new Error('HTTP 401'); }
+          return fetchTimeout(apiUrl('/api/metrics'), {
+            method: 'GET', headers: { Authorization: 'Bearer ' + fresh }, credentials: 'omit', cache: 'no-store'
+          }, 4500);
+        });
+      }
+      return res;
+    }).then(function (res2) {
+      if (!res2) return null;
+      if (!res2.ok) throw new Error('HTTP ' + res2.status);
+      return res2.json();
+    }).then(function (data) {
+      if (!data) return;
+      if (!data.vps) throw new Error('data tidak valid');
+      state.pollFails = 0;
+      setBlocked(false);
+      applySnapshot(data);
+      setConn('fetch', 'LIVE · FETCH 2 dtk');
+      setModeText('fetch');
+    }).catch(function () {
+      if (state.authLost || state.destroyed) return;
+      state.pollFails += 1;
+      setTransport(false, 'Koneksi terputus');
+      setModeText('offline');
+      if (state.pollFails >= 2) {
+        setConn('offline', 'OFFLINE · akses diblokir');
+        setBlocked(true);
+      } else {
+        setConn('offline', 'OFFLINE · mencoba fetch…');
+      }
+    });
+  })().then(function () { state.pollInFlight = false; }, function () { state.pollInFlight = false; });
+}
+function startPolling() {
+  if (state.destroyed || state.authLost) return;
+  state.wantPolling = true;
+  if (state.pollTimer) return;
+  pollOnce();
+  state.pollTimer = setInterval(pollOnce, 2000);
+}
+
+
+function scheduleReconnect(delay) {
+  if (state.destroyed || state.authLost) return;
+  if (state.reconnectTimer) return;
+  state.reconnectTimer = setTimeout(function () {
+    state.reconnectTimer = null;
+    connectWS();
+  }, delay);
+}
+function connectWS() {
+  if (state.destroyed || state.authLost || document.hidden || state.ws) return;
+  clearTimeout(state.reconnectTimer); state.reconnectTimer = null;
+  if (!state.wantPolling) setConn('connecting', 'Menghubungkan…');
+  ensureAccess(false).then(function (token) {
+    if (state.destroyed || state.authLost || document.hidden) return;
+    if (!token) {
+      if (state.authLost) return;
+      startPolling();
+      scheduleReconnect(5000);
+      return;
+    }
+    var ws;
+    try { ws = new WebSocket(wsUrlWith(token)); } catch (err) {
+      startPolling();
+      scheduleReconnect(Math.min(15000, 3000 + state.backoff));
+      state.backoff = Math.min(15000, Math.round(state.backoff * 1.5));
+      return;
+    }
+    state.ws = ws;
+    var opened = false;
+    var guard = setTimeout(function () { if (!opened) { try { ws.close(); } catch (err) {} } }, 5000);
+    ws.onopen = function () {
+      if (state.ws !== ws) return;
+      opened = true;
+      state.wsOpened = true;
+      state.lastWsMsgAt = Date.now();
+      clearTimeout(guard);
+      state.backoff = 800;
+      state.pollFails = 0;
+      state.wantPolling = false;
+      stopPolling();
+      setBlocked(false);
+      setConn('live', 'LIVE · WSS 1 dtk');
+      setModeText('wss');
+    };
+    ws.onmessage = function (ev) {
+      if (state.ws !== ws) return;
+      state.lastWsMsgAt = Date.now();
+      var msg;
+      try { msg = JSON.parse(ev.data); } catch (err) { return; }
+      if (msg && msg.type === 'snapshot') {
+        applySnapshot(msg);
+        setConn('live', 'LIVE · WSS 1 dtk');
+        setModeText('wss');
+      }
+    };
+    ws.onerror = function () {};
+    ws.onclose = function (ev) {
+      if (state.ws !== ws) return;
+      clearTimeout(guard);
+      state.ws = null;
+      if (state.destroyed || document.hidden || state.authLost) return;
+      if (!opened) {
+        // Handshake gagal / WebSocket diblokir → fallback fetch 2 detik,
+        // sambil tetap mencoba WSS lagi secara berkala (auto-reconnect).
+        startPolling();
+        state.backoff = Math.min(15000, Math.round(state.backoff * 1.5));
+        scheduleReconnect(Math.min(15000, 3000 + state.backoff));
+        return;
+      }
+      // Koneksi yang sudah live terputus → OFFLINE + data terakhir, lalu fallback.
+      setTransport(false, 'Koneksi terputus');
+      setConn('offline', 'OFFLINE · menyambung ulang…');
+      setModeText('offline');
+      startPolling();
+      if (ev.code === 4001) {
+        ensureAccess(true).then(function () {
+          if (state.authLost || state.destroyed || document.hidden) return;
+          scheduleReconnect(80);
+        });
+      } else {
+        scheduleReconnect(state.backoff);
+        state.backoff = Math.min(15000, Math.round(state.backoff * 1.6));
+      }
+    };
+  }).catch(function () {
+    // ensureAccess sudah menangani 401; error jaringan → tetap coba lagi.
+    if (state.destroyed || state.authLost || document.hidden) return;
+    startPolling();
+    scheduleReconnect(5000);
+  });
+}
+
+// Watchdog: jika WSS tidak mengirim snapshot > 5,5 dtk (koneksi setengah mati),
+// paksa tutup, tampilkan OFFLINE + data terakhir, fallback fetch, lalu reconnect.
+function watchdogTick() {
+  if (state.destroyed || state.authLost || document.hidden) return;
+  var ws = state.ws;
+  if (!ws || ws.readyState !== 1) return;
+  if (!state.lastWsMsgAt) { state.lastWsMsgAt = Date.now(); return; }
+  if (Date.now() - state.lastWsMsgAt < 5500) return;
+  state.ws = null;
+  try { ws.close(); } catch (err) {}
+  setTransport(false, 'Koneksi terputus');
+  setConn('offline', 'OFFLINE · menyambung ulang…');
+  setModeText('offline');
+  startPolling();
+  scheduleReconnect(800);
+}
+
+// ---------- Jam, visibilitas, auto-height ----------
+
+function tickClock() {
+  clockEl.textContent = nowWib();
+  renderRotasi(state.currentSnapshot && state.currentSnapshot.pool, Date.now());
+}
+function startClock() {
+  tickClock();
+  if (!state.clockTimer) state.clockTimer = setInterval(tickClock, 1000);
+  if (!state.wsWatchTimer) state.wsWatchTimer = setInterval(watchdogTick, 1500);
+}
+function pauseAll() {
+  stopPolling();
+  if (state.reconnectTimer) { clearTimeout(state.reconnectTimer); state.reconnectTimer = null; }
+  var ws = state.ws; state.ws = null;
+  if (ws) { try { ws.close(1000, 'hidden'); } catch (err) {} }
+  if (state.clockTimer) { clearInterval(state.clockTimer); state.clockTimer = null; }
+  if (state.wsWatchTimer) { clearInterval(state.wsWatchTimer); state.wsWatchTimer = null; }
+}
+function resumeAll() {
+  if (state.destroyed) return;
+  startClock();
+  if (state.authLost) return;
+  resizeCanvases();
+  if (state.wantPolling) startPolling();
+  else if (!state.ws) connectWS();
+  reportHeight();
+}
+var resizeTimer = null;
+window.addEventListener('resize', function () {
+  if (resizeTimer) return;
+  resizeTimer = setTimeout(function () { resizeTimer = null; resizeCanvases(); reportHeight(); }, 150);
+});
+document.addEventListener('visibilitychange', function () {
+  if (document.hidden) pauseAll(); else resumeAll();
+});
+
+var lastHeight = 0;
+function reportHeight() {
+  if (MODE !== 'card' || document.hidden) return;
+  if (!window.AndroidBridge || typeof window.AndroidBridge.updateSize !== 'function') return;
+  var dh = document.documentElement ? document.documentElement.scrollHeight : 0;
+  var bh = document.body ? document.body.scrollHeight : 0;
+  var h = Math.max(80, Math.min(1700, Math.ceil(Math.max(dh, bh))));
+  if (Math.abs(h - lastHeight) >= 2) {
+    lastHeight = h;
+    try { window.AndroidBridge.updateSize(h); } catch (err) {}
+  }
+}
+if (MODE === 'card') {
+  if (typeof ResizeObserver === 'function' && document.body) {
+    try {
+      new ResizeObserver(function () {
+        if (!document.hidden) requestAnimationFrame(function () { reportHeight(); });
+      }).observe(document.body);
+    } catch (err) {}
+  }
+  window.addEventListener('load', reportHeight);
+  setTimeout(reportHeight, 450);
+}
+
+function init() {
+  var targetDash = defaultDashboardUrl();
+  if (dashLink) dashLink.href = targetDash;
+  if (MODE === 'web') {
+    if (dashLink) dashLink.hidden = true;
+    if (logoutBtn) {
+      logoutBtn.hidden = false;
+      logoutBtn.addEventListener('click', function () {
+        fetch('/api/logout', { method: 'POST', credentials: 'same-origin' }).catch(function () {}).then(function () {
+          location.href = '/login';
+        });
+      });
+    }
+  } else {
+    if (dashLink) dashLink.hidden = false;
+    if (logoutBtn) logoutBtn.hidden = true;
+    if (BOOT.initial) applyInitial(BOOT.initial);
+  }
+  startClock();
+  if (MODE === 'web') setConn('connecting', 'Menghubungkan…');
+  connectWS();
+}
+init();
+
+})();
+</script>
+</body>
+</html>

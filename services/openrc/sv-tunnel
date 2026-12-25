@@ -1,0 +1,19 @@
+#!/sbin/openrc-run
+name="sv-tunnel"
+description="Cloudflare Quick Tunnel untuk dashboard .sv (HTTPS/WSS)"
+supervisor="supervise-daemon"
+command="/usr/bin/node"
+command_args="/root/bot_wa/sv_tunnel.js"
+directory="/root/bot_wa"
+command_user="root:root"
+respawn_delay=5
+respawn_max=0
+output_log="/var/log/sv-tunnel.log"
+error_log="/var/log/sv-tunnel.err"
+pidfile="/run/sv-tunnel.pid"
+
+depend() {
+    need net
+    after firewall sv-realtime
+    use dns
+}

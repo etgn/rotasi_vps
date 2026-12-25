@@ -1,0 +1,20 @@
+# Jangan pernah commit data runtime / secret / file besar
+node_modules/
+auth_info_baileys/
+.env
+.env.*
+sv_runtime/
+ssh_bundle/
+bin/
+staging/
+*.log
+*.db
+*.db-wal
+*.db-shm
+users.json
+groups.json
+sv_speed_cache.json
+node_config.json
+agent_config.json
+__pycache__/
+*.pyc

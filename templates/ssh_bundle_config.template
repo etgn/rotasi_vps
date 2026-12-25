@@ -1,0 +1,12 @@
+# ===== ssh_bundle/config — disalin supervisor ke /data/home/.ssh/config tiap node =====
+# Dipakai node untuk SSH tunnel PostgreSQL ke vps-bot (pg_tunnel.js) dan akses balik.
+# Placeholder {{VPS_BOT_HOST}} dan {{VPS_BOT_PORT}} diisi otomatis oleh install-vps-bot.sh.
+Host vps-bot
+    HostName {{VPS_BOT_HOST}}
+    User root
+    Port {{VPS_BOT_PORT}}
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
+    ServerAliveInterval 30
+    ServerAliveCountMax 120
+    TCPKeepAlive yes

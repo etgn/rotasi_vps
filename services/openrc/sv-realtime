@@ -1,0 +1,18 @@
+#!/sbin/openrc-run
+name="sv-realtime"
+description="Server realtime status VPS (.sv)"
+supervisor="supervise-daemon"
+command="/usr/bin/node"
+command_args="/root/bot_wa/sv_realtime.js"
+directory="/root/bot_wa"
+command_user="root:root"
+respawn_delay=3
+respawn_max=0
+output_log="/var/log/sv-realtime.log"
+error_log="/var/log/sv-realtime.err"
+pidfile="/run/sv-realtime.pid"
+
+depend() {
+    need net
+    after firewall
+}

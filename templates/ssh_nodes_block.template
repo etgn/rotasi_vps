@@ -1,0 +1,46 @@
+# ===== Aturan SSH vps-bot → 4 node Instabox =====
+# Ditempel ke /root/.ssh/config di vps-bot (installer memakai penanda blok).
+# Isi User (ibssh_...) didapat dari dashboard/CLI Instabox untuk masing-masing VM.
+# Public key pasangannya tercetak oleh install-vps-bot.sh dan harus ditambahkan
+# ke /data/home/.ssh/authorized_keys (atau SSH key Instabox) di VM tujuan.
+# >>> rotasi_vps nodes >>>
+Host vps-insta
+    HostName ssh.instabox.sh
+    User GANTI_USER_IBSSH_NODE_1
+    Port 2222
+    IdentityFile ~/.ssh/rotasi_insta_1
+    IdentitiesOnly yes
+    ServerAliveInterval 30
+    ServerAliveCountMax 120
+    TCPKeepAlive yes
+
+Host vps-insta-2
+    HostName ssh.instabox.sh
+    User GANTI_USER_IBSSH_NODE_2
+    Port 2222
+    IdentityFile ~/.ssh/rotasi_insta_2
+    IdentitiesOnly yes
+    ServerAliveInterval 30
+    ServerAliveCountMax 120
+    TCPKeepAlive yes
+
+Host vps-insta-3
+    HostName ssh.instabox.sh
+    User GANTI_USER_IBSSH_NODE_3
+    Port 2222
+    IdentityFile ~/.ssh/rotasi_insta_3
+    IdentitiesOnly yes
+    ServerAliveInterval 30
+    ServerAliveCountMax 120
+    TCPKeepAlive yes
+
+Host vps-insta-4
+    HostName ssh.instabox.sh
+    User GANTI_USER_IBSSH_NODE_4
+    Port 2222
+    IdentityFile ~/.ssh/rotasi_insta_4
+    IdentitiesOnly yes
+    ServerAliveInterval 30
+    ServerAliveCountMax 120
+    TCPKeepAlive yes
+# <<< rotasi_vps nodes <<<

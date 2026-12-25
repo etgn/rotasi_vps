@@ -1,0 +1,24 @@
+[Unit]
+Description=OpenCode Web Server (loopback 127.0.0.1:4096)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=user
+Group=user
+WorkingDirectory=/data/workspace
+Environment=HOME=/data/home
+Environment=XDG_DATA_HOME=/data/home/insta_state/opencode/data
+Environment=XDG_CONFIG_HOME=/data/home/insta_state/opencode/config
+Environment=OPENCODE_DISABLE_AUTOUPDATE=true
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStartPre=/bin/mkdir -p /data/home/insta_state/opencode/data /data/home/insta_state/opencode/config /data/workspace
+ExecStart=/usr/local/bin/opencode serve --hostname 127.0.0.1 --port 4096
+Restart=always
+RestartSec=3
+KillSignal=SIGTERM
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target
