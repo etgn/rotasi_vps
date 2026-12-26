@@ -1,35 +1,69 @@
-// ===== state_snapshot.mjs — Snapshot konsisten state bot untuk handover/vault (PostgreSQL + Auth) =====
-// Dijalankan di Instabox node (atau vps-bot saat seeding vault).
-// - pack: validasi creds, bungkus auth_info_baileys + .env + file state JSON ke tar.gz.
-// - extract: verifikasi allow-list arsip, swap state secara atomik.
-// - info: cek kesiapan runtime tanpa membocorkan isi .env/auth.
+#!/usr/bin/env node
+// ===== state_snapshot.mjs — Snapshot konsisten state aplikasi untuk handover/vault =====
+// Dijalankan di Instabox node (atau vps-bot saat seeding vault). Perilaku mengikuti
+// profil aplikasi di app_profile.mjs (app_config.json / SV_APP_CONFIG / SV_APP_PROFILE):
+// - pack: validasi file state wajib + auth (bila profil memerlukan), bungkus state
+//   files + authDir + extraDirs ke tar.gz (plus hook prePackCommand opsional).
+// - extract: verifikasi allow-list arsip sesuai profil, swap state secara atomik.
+// - info: cek kesiapan runtime tanpa membocorkan isi .env/auth/secret.
+// - fingerprint: hash metadata state untuk deteksi perubahan.
+//
+// Profil bawaan `whatsapp-bot` tetap kompatibel dengan deployment lama:
+// auth_info_baileys/creds.json, .env, users.json, groups.json, sv_speed_cache.json,
+// insta_state, workspace, dan tabel PostgreSQL bot WhatsApp.
 
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import crypto from 'crypto';
+import zlib from 'zlib';
 import { spawnSync } from 'child_process';
 import { createRequire } from 'module';
-import { createPgDb } from './pg_db.js';
+import { loadAppProfile, usesPostgres, parseDotEnvText } from './app_profile.mjs';
 
 const require = createRequire(import.meta.url);
 
-const STATE_FILES = ['.env', 'users.json', 'groups.json', 'sv_speed_cache.json'];
-const OPTIONAL_FILES = ['users.json', 'groups.json', 'sv_speed_cache.json'];
-const AUTH_DIR = 'auth_info_baileys';
-const INSTA_STATE_TOP = 'insta_state';
-const WORKSPACE_TOP = 'workspace';
-const ALLOW_TOP = new Set([...STATE_FILES, AUTH_DIR, INSTA_STATE_TOP, WORKSPACE_TOP, 'bot.db']);
-const ALLOW_DIR_TOP = new Set([AUTH_DIR, INSTA_STATE_TOP, WORKSPACE_TOP]);
 const SYNC_EXCLUDE_NAMES = new Set(['node_modules', '.git', '__pycache__', '.venv', 'venv', '.cache', 'tmp', '.ssh']);
 const SYNC_EXCLUDE_KEY_RE = /^(?:id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|authorized_keys)$/i;
 const SYNC_EXCLUDE_FILE_RE = /\.(?:log|mp4|mkv|webm|mov|avi|mp3|wav|ogg|zip|tar|gz|tgz|7z|rar)$/i;
+const DEP_ALIASES = {
+    'better-sqlite3': 'betterSqlite3',
+    '@whiskeysockets/baileys': 'baileys',
+    sharp: 'sharp',
+    dotenv: 'dotenv',
+};
+const LEGACY_TOOLS = ['ffmpeg', 'ffprobe', 'ytdlp', 'venvPython', 'sodl', 'autoclip', 'stylemimic'];
 
-function resolveExtraPaths(args = {}) {
-    return {
-        [INSTA_STATE_TOP]: path.resolve(String(args['state-dir'] || args.stateDir || process.env.INSTA_STATE_DIR || '/data/home/insta_state')),
-        [WORKSPACE_TOP]: path.resolve(String(args['workspace-dir'] || args.workspaceDir || process.env.WORKSPACE_DIR || '/data/workspace')),
-    };
+function profileContext(args = {}) {
+    let dir = args.dir ? path.resolve(String(args.dir)) : '';
+    if (!dir) {
+        const envDir = process.env.BOT_WA_DIR || process.env.SV_APP_DIR || '';
+        if (envDir) dir = path.resolve(envDir);
+    }
+    if (!dir) dir = path.resolve('/data/home/bot_wa');
+    const configPath = typeof args.config === 'string' && args.config ? args.config : undefined;
+    const profileId = typeof args.profile === 'string' && args.profile ? args.profile : undefined;
+    const app = loadAppProfile({ dir, dataDir: dir, configPath, profileId });
+    if (!args.dir && !process.env.BOT_WA_DIR && !process.env.SV_APP_DIR) dir = path.resolve(app.node.dir);
+    return { dir, app };
+}
+
+function camelCaseName(name) {
+    return String(name).replace(/_([a-z0-9])/g, (_, c) => c.toUpperCase());
+}
+
+function extraPathsFor(dir, app, args = {}) {
+    const out = {};
+    for (const [top, target] of Object.entries(app.state.extraDirs || {})) {
+        let override = '';
+        if (top === 'insta_state') override = args['state-dir'] || args.stateDir || '';
+        if (top === 'workspace') override = args['workspace-dir'] || args.workspaceDir || '';
+        if (!override) override = args[`${top}-dir`] || args[`${top}Dir`] || args[`${camelCaseName(top)}Dir`] || '';
+        if (!override) override = process.env[`${String(top).toUpperCase()}_DIR`] || '';
+        const raw = String(override || target || '');
+        out[top] = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(dir, raw);
+    }
+    return out;
 }
 
 function copySyncedTree(srcRoot, dstRoot) {
@@ -134,29 +168,57 @@ function listAuthFiles(authDir) {
     return out;
 }
 
-export function computeFingerprint(dir, extraPaths = resolveExtraPaths()) {
+function authDirAbs(dir, app) {
+    return app.state.authDir ? path.join(dir, app.state.authDir) : '';
+}
+
+function credsPath(dir, app) {
+    if (!app.state.authDir) return '';
+    return path.join(dir, app.state.authDir, 'creds.json');
+}
+
+function validateCredsAt(baseDir, app) {
+    const file = credsPath(baseDir, app);
+    if (!file) return false;
+    for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+            const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+            if (parsed && typeof parsed === 'object') return true;
+        } catch {}
+        const until = Date.now() + 120;
+        while (Date.now() < until) { /* spin kecil */ }
+    }
+    return false;
+}
+
+export function computeFingerprint(dir, extraPaths = null, app = null) {
+    const profile = app || loadAppProfile({ dir });
+    const paths = extraPaths || extraPathsFor(dir, profile, {});
     const h = crypto.createHash('sha256');
-    for (const name of STATE_FILES) {
+    h.update(`profile:${profile.profile}\n`);
+    for (const name of profile.state.files) {
         const p = path.join(dir, name);
         try {
             const st = fs.lstatSync(p);
-            h.update(`${name}|${st.isSymbolicLink() ? 'l' : 'f'}|${st.size}|${Math.round(st.mtimeMs * 1000)}|${st.ino}\n`);
+            h.update(`${name}|${st.isSymbolicLink() ? 'l' : (st.isDirectory() ? 'd' : 'f')}|${st.size}|${Math.round(st.mtimeMs * 1000)}|${st.ino}\n`);
         } catch {
             h.update(`${name}|missing\n`);
         }
     }
-    const authDir = path.join(dir, AUTH_DIR);
-    const files = listAuthFiles(authDir);
-    h.update(`auth|count=${files.length}\n`);
-    for (const rel of files) {
-        try {
-            const st = fs.lstatSync(path.join(authDir, rel));
-            h.update(`a:${rel}|${st.size}|${Math.round(st.mtimeMs * 1000)}|${st.ino}\n`);
-        } catch {
-            h.update(`a:${rel}|gone\n`);
+    if (profile.state.authDir) {
+        const authAbs = path.join(dir, profile.state.authDir);
+        const files = listAuthFiles(authAbs);
+        h.update(`auth:${profile.state.authDir}|count=${files.length}\n`);
+        for (const rel of files) {
+            try {
+                const st = fs.lstatSync(path.join(authAbs, rel));
+                h.update(`a:${rel}|${st.size}|${Math.round(st.mtimeMs * 1000)}|${st.ino}\n`);
+            } catch {
+                h.update(`a:${rel}|gone\n`);
+            }
         }
     }
-    for (const [top, root] of Object.entries(extraPaths || {})) {
+    for (const [top, root] of Object.entries(paths)) {
         if (!fs.existsSync(root)) {
             h.update(`extra:${top}|missing\n`);
             continue;
@@ -178,38 +240,39 @@ export function computeFingerprint(dir, extraPaths = resolveExtraPaths()) {
 function loadEnvIntoProcess(dir = '') {
     try {
         const text = fs.readFileSync(path.join(dir, '.env'), 'utf8');
-        for (const line of text.split(/\r?\n/)) {
-            const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
-            if (!m) continue;
-            let val = m[2].trim();
-            if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-                val = val.slice(1, -1);
-            }
-            process.env[m[1]] = val;
-        }
+        const parsed = parseDotEnvText(text);
+        for (const [key, val] of Object.entries(parsed)) process.env[key] = val;
     } catch {}
 }
 
-async function readTableCounts(dir = '') {
-    const tables = ['users', 'groups', 'group_tools', 'owner_groups', 'memories', 'owner_notes', 'face_memories', 'key_value', 'pending_downloads', 'pending_story', 'pending_ai_tools'];
-    const counts = {};
+function zeroCounts(tables) {
+    const zero = {};
+    for (const table of tables) zero[table] = 0;
+    return zero;
+}
+
+async function probeDb(dir, app) {
+    const tables = Array.isArray(app?.postgres?.tables) ? app.postgres.tables : [];
+    if (!usesPostgres(app)) return { connected: false, counts: null };
+    const zero = zeroCounts(tables);
     const isNode = process.env.BOT_NODE_MODE === '1'
         || (!!dir && fs.existsSync(path.join(dir, 'node_config.json')));
     // Node lama sebelum migrasi bisa belum punya DATABASE_URL di .env. Jangan
     // menunggu timeout tunnel berulang kali; laporkan postgres belum terhubung.
     if (isNode && !String(process.env.DATABASE_URL || '').trim()) {
-        for (const table of tables) counts[table] = 0;
-        return counts;
+        return { connected: false, counts: zero };
     }
+    let db = null;
     try {
-        const db = createPgDb();
+        const mod = await import('./pg_db.js');
+        db = mod.createPgDb();
         try {
             await db.prepare('SELECT 1 AS ok').get();
         } catch {
-            for (const table of tables) counts[table] = 0;
-            await db.close();
-            return counts;
+            try { await db.close(); } catch {}
+            return { connected: false, counts: zero };
         }
+        const counts = { ...zero };
         for (const table of tables) {
             try {
                 const row = await db.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get();
@@ -218,29 +281,38 @@ async function readTableCounts(dir = '') {
                 counts[table] = 0;
             }
         }
-        await db.close();
+        try { await db.close(); } catch {}
+        return { connected: true, counts };
     } catch {
-        for (const table of tables) counts[table] = 0;
+        try { await db?.close(); } catch {}
+        return { connected: false, counts: zero };
     }
-    return counts;
 }
 
-function resolveDisplayNumber(number, dir) {
+function resolveDisplayNumber(number, dir, app) {
     const clean = String(number || '').split('@')[0].split(':')[0].replace(/[^0-9]/g, '');
     if (!clean) return '';
     if (clean === '32878108913709') return '6283853162123';
+    if (!app.state.authDir) return clean;
     try {
-        const val = JSON.parse(fs.readFileSync(path.join(dir, AUTH_DIR, `lid-mapping-${clean}_reverse.json`), 'utf8'));
+        const val = JSON.parse(fs.readFileSync(path.join(dir, app.state.authDir, `lid-mapping-${clean}_reverse.json`), 'utf8'));
         const digits = String(val || '').replace(/[^0-9]/g, '');
         if (digits) return digits === '32878108913709' ? '6283853162123' : digits;
     } catch {}
     return clean;
 }
 
-async function readUsersForSnapshot(dir = '') {
+async function readUsersForSnapshot(dir = '', app) {
+    const tables = Array.isArray(app?.postgres?.tables) ? app.postgres.tables : [];
+    if (!tables.includes('users')) return [];
+    const isNode = process.env.BOT_NODE_MODE === '1'
+        || (!!dir && fs.existsSync(path.join(dir, 'node_config.json')));
+    if (isNode && !String(process.env.DATABASE_URL || '').trim()) return [];
     let rows = [];
+    let db = null;
     try {
-        const db = createPgDb();
+        const mod = await import('./pg_db.js');
+        db = mod.createPgDb();
         try {
             rows = await db.prepare("SELECT number, COALESCE(name,'') AS name, COALESCE(push_name,'') AS pushName FROM users WHERE allowed = 1 ORDER BY number ASC LIMIT 2000").all();
         } catch {
@@ -249,21 +321,26 @@ async function readUsersForSnapshot(dir = '') {
             } catch { rows = []; }
         }
         await db.close();
-    } catch { rows = []; }
+    } catch {
+        try { await db?.close(); } catch {}
+        rows = [];
+    }
     return rows.map((r) => {
         const number = String(r.number || '');
         return {
             number,
-            displayNumber: dir ? resolveDisplayNumber(number, dir) : '',
+            displayNumber: dir ? resolveDisplayNumber(number, dir, app) : '',
             name: String(r.name || ''),
             pushName: String(r.pushName || ''),
         };
     });
 }
 
-function readCredsNumbers(dir) {
+function readCredsNumbers(dir, app) {
+    const file = credsPath(dir, app);
+    if (!file) return [];
     try {
-        const creds = JSON.parse(fs.readFileSync(path.join(dir, AUTH_DIR, 'creds.json'), 'utf8'));
+        const creds = JSON.parse(fs.readFileSync(file, 'utf8'));
         const clean = (v) => String(v || '').split('@')[0].split(':')[0].replace(/[^0-9]/g, '');
         return [creds?.me?.id, creds?.me?.lid].map(clean).filter(Boolean);
     } catch {
@@ -271,22 +348,13 @@ function readCredsNumbers(dir) {
     }
 }
 
-function validateCreds(dir) {
-    const file = path.join(dir, AUTH_DIR, 'creds.json');
-    for (let attempt = 0; attempt < 4; attempt++) {
-        try {
-            const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-            if (parsed && typeof parsed === 'object') return true;
-        } catch {}
-        const until = Date.now() + 120;
-        while (Date.now() < until) { /* spin kecil */ }
+async function validateDbState(dir = '', app) {
+    let counts = {};
+    if (usesPostgres(app)) {
+        const probe = await probeDb(dir, app);
+        counts = probe.counts || zeroCounts(app.postgres?.tables || []);
     }
-    return false;
-}
-
-async function validateDbState(dir = '') {
-    const counts = await readTableCounts(dir);
-    const users = await readUsersForSnapshot(dir);
+    const users = await readUsersForSnapshot(dir, app);
     return { counts, users };
 }
 
@@ -297,17 +365,55 @@ function runTar(args, opts = {}) {
     return res;
 }
 
+function runHook(command, dir, label, app) {
+    if (!command) return;
+    const res = spawnSync('/bin/sh', ['-c', String(command)], {
+        cwd: dir,
+        encoding: 'utf8',
+        timeout: 120000,
+        maxBuffer: 8 * 1024 * 1024,
+        env: { ...process.env, SV_APP_DIR: dir, SV_APP_PROFILE: app.profile },
+    });
+    if (res.error) throw new Error(`${label} gagal: ${String(res.error.message || res.error).slice(0, 200)}`);
+    if (res.status !== 0) throw new Error(`${label} gagal (exit ${res.status}): ${String(res.stderr || '').slice(0, 200)}`);
+}
+
+function missingRequiredFiles(dir, app) {
+    const missing = [];
+    for (const rel of app.state.requiredFiles || []) {
+        if (!fs.existsSync(path.join(dir, rel))) missing.push(rel);
+    }
+    return missing;
+}
+
 async function cmdPack(args) {
-    const dir = path.resolve(String(args.dir || process.env.BOT_WA_DIR || '/data/home/bot_wa'));
+    const { dir, app } = profileContext(args);
     const staging = path.resolve(String(args.staging || path.join(dir, 'staging')));
     const force = args.force === true || args.force === '1';
-    if (!fs.existsSync(path.join(dir, '.env'))) throw new Error('.env tidak ditemukan di ' + dir);
-    if (!fs.existsSync(path.join(dir, AUTH_DIR, 'creds.json'))) throw new Error('auth creds.json tidak ditemukan di ' + dir);
+    const missing = missingRequiredFiles(dir, app);
+    if (missing.length) {
+        const rel = missing[0];
+        if (rel === '.env') throw new Error('.env tidak ditemukan di ' + dir);
+        throw new Error(`file state wajib ${rel} tidak ditemukan di ${dir}`);
+    }
+    if (app.state.authDir && app.state.requireAuthCreds) {
+        if (!fs.existsSync(credsPath(dir, app))) {
+            const msg = app.state.authDir === 'auth_info_baileys'
+                ? 'auth creds.json tidak ditemukan di '
+                : `auth ${app.state.authDir}/creds.json tidak ditemukan di `;
+            throw new Error(msg + dir);
+        }
+        if (!validateCredsAt(dir, app)) {
+            throw new Error(`${app.state.authDir}/creds.json sedang tidak valid/tidak bisa dibaca`);
+        }
+    }
     fs.mkdirSync(staging, { recursive: true, mode: 0o700 });
     try { fs.chmodSync(staging, 0o700); } catch {}
 
-    const extraPaths = resolveExtraPaths(args);
-    const fingerprint = computeFingerprint(dir, extraPaths);
+    runHook(app.state.prePackCommand, dir, 'prePackCommand', app);
+
+    const extraPaths = extraPathsFor(dir, app, args);
+    const fingerprint = computeFingerprint(dir, extraPaths, app);
     const lastPackFile = path.join(staging, 'last_pack.json');
     let lastPack = null;
     try { lastPack = JSON.parse(fs.readFileSync(lastPackFile, 'utf8')); } catch {}
@@ -315,6 +421,7 @@ async function cmdPack(args) {
         console.log(JSON.stringify({
             ok: true,
             changed: false,
+            profile: app.profile,
             fingerprint,
             sha256: lastPack.sha256,
             bytes: lastPack.bytes,
@@ -332,41 +439,62 @@ async function cmdPack(args) {
         }
     }
 
-    if (!validateCreds(dir)) {
-        throw new Error('auth_info_baileys/creds.json sedang tidak valid/tidak bisa dibaca');
-    }
+    const dbInfo = await validateDbState(dir, app);
 
-    const dbInfo = await validateDbState(dir);
-
-    const tarEntries = ['-C', dir, AUTH_DIR];
-    const includedTop = [AUTH_DIR];
-    for (const name of ['.env', ...OPTIONAL_FILES]) {
-        if (fs.existsSync(path.join(dir, name))) { tarEntries.push(name); includedTop.push(name); }
-    }
-    const extraStage = path.join(staging, `.extra-${process.pid}-${crypto.randomBytes(3).toString('hex')}`);
+    // Semua entri di-stage ke satu direktori lalu diarsipkan dengan satu -C
+    // (portabel untuk GNU tar maupun busybox tar).
+    const includedTop = [];
+    const stageRoot = path.join(staging, `.stage-${process.pid}-${crypto.randomBytes(3).toString('hex')}`);
     const outFile = path.resolve(String(args.out || path.join(staging, `snap-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.tar.gz`)));
     fs.mkdirSync(path.dirname(outFile), { recursive: true, mode: 0o700 });
     const tmpOut = `${outFile}.tmp-${process.pid}`;
     try {
+        const authAbs = authDirAbs(dir, app);
+        if (authAbs && fs.existsSync(authAbs)) {
+            for (const rel of listAuthFiles(authAbs)) {
+                const src = path.join(authAbs, rel);
+                const dst = path.join(stageRoot, app.state.authDir, rel);
+                fs.mkdirSync(path.dirname(dst), { recursive: true, mode: 0o700 });
+                try { fs.copyFileSync(src, dst); fs.chmodSync(dst, 0o600); } catch {}
+            }
+            includedTop.push(app.state.authDir);
+        }
+        for (const name of app.state.files) {
+            const src = path.join(dir, name);
+            if (!fs.existsSync(src)) continue;
+            const dst = path.join(stageRoot, name);
+            fs.mkdirSync(path.dirname(dst), { recursive: true, mode: 0o700 });
+            fs.copyFileSync(src, dst);
+            try { fs.chmodSync(dst, 0o600); } catch {}
+            if (!includedTop.includes(name)) includedTop.push(name);
+        }
         for (const [top, root] of Object.entries(extraPaths)) {
             if (!fs.existsSync(root)) continue;
-            await stageExtraTree(root, path.join(extraStage, top));
-            tarEntries.push('-C', extraStage, top);
-            includedTop.push(top);
+            await stageExtraTree(root, path.join(stageRoot, top));
+            if (!includedTop.includes(top)) includedTop.push(top);
         }
-        runTar(['-czf', tmpOut, ...tarExcludeArgs(), ...tarEntries]);
+        if (!includedTop.length) {
+            if (!app.state.allowEmpty) throw new Error(`tidak ada state yang bisa di-snapshot di ${dir}`);
+            // Arsip tar kosong valid (dua blok 512 byte nol) di-gzip. Jangan memakai
+            // `tar -T /dev/null` karena busybox tar menolaknya ("empty archive").
+            fs.writeFileSync(tmpOut, zlib.gzipSync(Buffer.alloc(1024)), { mode: 0o600 });
+        } else {
+            runTar(['-czf', tmpOut, ...tarExcludeArgs(), '-C', stageRoot, ...includedTop]);
+        }
         fs.chmodSync(tmpOut, 0o600);
         fs.renameSync(tmpOut, outFile);
     } catch (err) {
         try { fs.unlinkSync(tmpOut); } catch {}
         throw err;
     } finally {
-        try { fs.rmSync(extraStage, { recursive: true, force: true }); } catch {}
+        try { fs.rmSync(stageRoot, { recursive: true, force: true }); } catch {}
     }
     const sha256 = sha256File(outFile);
     const bytes = fs.statSync(outFile).size;
     const packedAt = Date.now();
     const meta = {
+        version: 1,
+        profile: app.profile,
         fingerprint,
         packedAt,
         file: outFile,
@@ -374,7 +502,7 @@ async function cmdPack(args) {
         bytes,
         db: dbInfo.counts,
         users: dbInfo.users,
-        botNumbers: readCredsNumbers(dir),
+        botNumbers: readCredsNumbers(dir, app),
         included: includedTop,
         host: os.hostname(),
     };
@@ -382,6 +510,7 @@ async function cmdPack(args) {
     console.log(JSON.stringify({
         ok: true,
         changed: true,
+        profile: app.profile,
         fingerprint,
         file: outFile,
         sha256,
@@ -396,14 +525,36 @@ async function cmdPack(args) {
     }));
 }
 
-function listTarEntries(tarfile) {
+function listTarEntries(tarfile, app, { allowEmpty = false } = {}) {
     const listing = runTar(['-tzf', tarfile]).stdout.split('\n').map((s) => s.trim()).filter(Boolean);
-    if (!listing.length) throw new Error('arsip kosong');
+    if (!listing.length) {
+        if (allowEmpty) return listing;
+        throw new Error('arsip kosong');
+    }
+    const stateFiles = new Set(app.state.files || []);
+    const authDir = app.state.authDir;
+    const extraTops = Object.keys(app.state.extraDirs || {});
+    const isAllowed = (entry) => {
+        if (entry.includes('\\')) return false;
+        const clean = entry.replace(/\/+$/, '');
+        if (!clean) return false;
+        if (clean === 'bot.db') return true;
+        if (stateFiles.has(clean)) return true;
+        // Direktori induk dari file state bernested (mis. config/app.json).
+        for (const rel of stateFiles) {
+            if (rel.startsWith(`${clean}/`)) return true;
+        }
+        if (authDir && (clean === authDir || entry.startsWith(`${authDir}/`))) return true;
+        for (const top of extraTops) {
+            if (clean === top || entry.startsWith(`${top}/`)) return true;
+        }
+        return false;
+    };
     for (const entry of listing) {
-        if (entry.startsWith('/') || entry.includes('..') || entry.includes('\\')) throw new Error(`path arsip terlarang: ${entry}`);
-        const top = entry.split('/')[0];
-        if (!ALLOW_TOP.has(top)) throw new Error(`entri arsip terlarang: ${entry}`);
-        if (!ALLOW_DIR_TOP.has(top) && entry !== top && top !== 'bot.db') throw new Error(`entri arsip terlarang: ${entry}`);
+        if (entry.startsWith('/') || entry.includes('\\') || /(^|\/)\.\.($|\/)/.test(entry)) {
+            throw new Error(`path arsip terlarang: ${entry}`);
+        }
+        if (!isAllowed(entry)) throw new Error(`entri arsip terlarang: ${entry}`);
     }
     const verboseLines = runTar(['-tvzf', tarfile]).stdout.split('\n').filter(Boolean);
     for (const line of verboseLines) {
@@ -416,10 +567,10 @@ function listTarEntries(tarfile) {
 async function cmdExtract(args) {
     const tarfile = args._[1] || args.file;
     if (!tarfile) throw new Error('pemakaian: extract <tarfile> --dir DIR');
-    const dir = path.resolve(String(args.dir || process.env.BOT_WA_DIR || '/data/home/bot_wa'));
+    const { dir, app } = profileContext(args);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const entries = listTarEntries(tarfile);
-    if (!entries.some((e) => e === `${AUTH_DIR}/creds.json`)) throw new Error('arsip tidak memuat auth creds.json');
+    const entries = listTarEntries(tarfile, app, { allowEmpty: app.state.allowEmpty });
+    const authDir = app.state.authDir;
 
     const restoreTmp = path.join(dir, `.restore-tmp-${process.pid}-${crypto.randomBytes(3).toString('hex')}`);
     fs.mkdirSync(restoreTmp, { recursive: true, mode: 0o700 });
@@ -431,40 +582,55 @@ async function cmdExtract(args) {
         } finally {
             process.umask(oldUmask);
         }
-        if (!fs.existsSync(path.join(restoreTmp, AUTH_DIR, 'creds.json'))) throw new Error('auth creds.json tidak terekstrak');
-        if (!fs.existsSync(path.join(restoreTmp, '.env'))) throw new Error('.env tidak ada di arsip');
-        fs.chmodSync(path.join(restoreTmp, '.env'), 0o600);
-        try { JSON.parse(fs.readFileSync(path.join(restoreTmp, AUTH_DIR, 'creds.json'), 'utf8')); }
-        catch { throw new Error('creds.json hasil ekstrak tidak valid'); }
-        for (const rel of listAuthFiles(path.join(restoreTmp, AUTH_DIR))) {
-            try { fs.chmodSync(path.join(restoreTmp, AUTH_DIR, rel), 0o600); } catch {}
+        for (const rel of app.state.requiredFiles || []) {
+            if (!fs.existsSync(path.join(restoreTmp, rel))) {
+                if (rel === '.env') throw new Error('.env tidak ada di arsip');
+                throw new Error(`${rel} tidak ada di arsip`);
+            }
         }
-        try { fs.chmodSync(path.join(restoreTmp, AUTH_DIR), 0o700); } catch {}
+        if (authDir && app.state.requireAuthCreds) {
+            if (!fs.existsSync(path.join(restoreTmp, authDir, 'creds.json'))) {
+                throw new Error(authDir === 'auth_info_baileys'
+                    ? 'arsip tidak memuat auth creds.json'
+                    : `arsip tidak memuat ${authDir}/creds.json`);
+            }
+            try { JSON.parse(fs.readFileSync(path.join(restoreTmp, authDir, 'creds.json'), 'utf8')); }
+            catch { throw new Error('creds.json hasil ekstrak tidak valid'); }
+        }
+        for (const rel of app.state.files) {
+            const p = path.join(restoreTmp, rel);
+            if (fs.existsSync(p)) { try { fs.chmodSync(p, 0o600); } catch {} }
+        }
+        if (authDir && fs.existsSync(path.join(restoreTmp, authDir))) {
+            for (const rel of listAuthFiles(path.join(restoreTmp, authDir))) {
+                try { fs.chmodSync(path.join(restoreTmp, authDir, rel), 0o600); } catch {}
+            }
+            try { fs.chmodSync(path.join(restoreTmp, authDir), 0o700); } catch {}
+        }
 
         const swapOne = (rel, isDir = false) => {
             const srcPath = path.join(restoreTmp, rel);
             if (!fs.existsSync(srcPath)) return;
             const dstPath = path.join(dir, rel);
-            const backupPath = path.join(dir, `.restore-prev-${path.basename(rel)}-${process.pid}`);
+            fs.mkdirSync(path.dirname(dstPath), { recursive: true, mode: 0o700 });
+            const token = crypto.randomBytes(3).toString('hex');
+            const backupPath = path.join(dir, `.restore-prev-${path.basename(rel)}-${process.pid}-${token}`);
             let hadOld = false;
             if (fs.existsSync(dstPath)) {
                 try { fs.rmSync(backupPath, { recursive: true, force: true }); } catch {}
                 fs.renameSync(dstPath, backupPath);
                 hadOld = true;
-                backups.push({ dstPath, backupPath, hadOld });
-            } else {
-                backups.push({ dstPath, backupPath, hadOld });
             }
+            backups.push({ dstPath, backupPath, hadOld });
             fs.renameSync(srcPath, dstPath);
             if (isDir) { try { fs.chmodSync(dstPath, 0o700); } catch {} }
             else { try { fs.chmodSync(dstPath, 0o600); } catch {} }
         };
 
-        swapOne('.env');
-        if (fs.existsSync(path.join(restoreTmp, AUTH_DIR))) swapOne(AUTH_DIR, true);
-        for (const name of OPTIONAL_FILES) {
-            if (fs.existsSync(path.join(restoreTmp, name))) swapOne(name);
+        for (const rel of app.state.files) {
+            if (fs.existsSync(path.join(restoreTmp, rel))) swapOne(rel);
         }
+        if (authDir && fs.existsSync(path.join(restoreTmp, authDir))) swapOne(authDir, true);
         if (fs.existsSync(path.join(restoreTmp, 'bot.db'))) {
             // Kompatibilitas arsip lama ber-bot.db (opsional diabaikan/disimpan cadangan)
             const oldDb = path.join(dir, 'bot.db');
@@ -473,26 +639,32 @@ async function cmdExtract(args) {
             }
         }
 
-        const extraPaths = resolveExtraPaths(args);
-        const srcInstaState = path.join(restoreTmp, INSTA_STATE_TOP);
-        if (fs.existsSync(srcInstaState)) {
-            const dstState = extraPaths[INSTA_STATE_TOP];
-            const bakState = path.join(path.dirname(dstState), `.restore-prev-insta_state-${process.pid}`);
-            let hadOldState = false;
-            fs.mkdirSync(path.dirname(dstState), { recursive: true, mode: 0o700 });
-            if (fs.existsSync(dstState)) {
-                try { fs.rmSync(bakState, { recursive: true, force: true }); } catch {}
-                fs.renameSync(dstState, bakState);
-                hadOldState = true;
+        const extraPaths = extraPathsFor(dir, app, args);
+        for (const [top, dstTarget] of Object.entries(extraPaths)) {
+            const srcExtra = path.join(restoreTmp, top);
+            if (!fs.existsSync(srcExtra)) continue;
+            // Profil WA lama: /data/workspace di-merge (file lain di luar snapshot,
+            // mis. video/arsip lokal, tidak ikut terhapus). Direktori state lain
+            // diganti atomik agar state lama yang sudah dihapus tidak tersisa.
+            if (app.profile === 'whatsapp-bot' && top === 'workspace') {
+                fs.mkdirSync(path.dirname(dstTarget), { recursive: true, mode: 0o700 });
+                copySyncedTree(srcExtra, dstTarget);
+                try { fs.chmodSync(dstTarget, 0o700); } catch {}
+                continue;
             }
-            backups.push({ dstPath: dstState, backupPath: bakState, hadOld: hadOldState });
-            copySyncedTree(srcInstaState, dstState);
-            try { fs.chmodSync(dstState, 0o700); } catch {}
-        }
-        const srcWorkspace = path.join(restoreTmp, WORKSPACE_TOP);
-        if (fs.existsSync(srcWorkspace)) {
-            copySyncedTree(srcWorkspace, extraPaths[WORKSPACE_TOP]);
-            try { fs.chmodSync(extraPaths[WORKSPACE_TOP], 0o700); } catch {}
+            const parent = path.dirname(dstTarget);
+            fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
+            const token = crypto.randomBytes(3).toString('hex');
+            const backupPath = path.join(parent, `.restore-prev-${top}-${process.pid}-${token}`);
+            let hadOld = false;
+            if (fs.existsSync(dstTarget)) {
+                try { fs.rmSync(backupPath, { recursive: true, force: true }); } catch {}
+                fs.renameSync(dstTarget, backupPath);
+                hadOld = true;
+            }
+            backups.push({ dstPath: dstTarget, backupPath, hadOld });
+            copySyncedTree(srcExtra, dstTarget);
+            try { fs.chmodSync(dstTarget, 0o700); } catch {}
         }
 
         for (const b of backups) {
@@ -500,10 +672,14 @@ async function cmdExtract(args) {
         }
         try { fs.unlinkSync(path.join(dir, 'staging', 'last_pack.json')); } catch {}
         loadEnvIntoProcess(dir);
-        const dbInfo = await validateDbState(dir);
+        if (app.state.postExtractCommand) {
+            runHook(app.state.postExtractCommand, dir, 'postExtractCommand', app);
+        }
+        const dbInfo = await validateDbState(dir, app);
         const host = os.hostname();
         console.log(JSON.stringify({
             ok: true,
+            profile: app.profile,
             dir,
             host,
             restoredAt: Date.now(),
@@ -526,55 +702,95 @@ async function cmdExtract(args) {
 }
 
 function canRun(cmd, args = ['--version']) {
-    const res = spawnSync(cmd, args, { encoding: 'utf8', timeout: 5000 });
-    return res.status === 0;
+    if (!cmd) return false;
+    const res = spawnSync(cmd, args, { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'ignore', 'ignore'] });
+    return !res.error && res.status === 0;
 }
 
 async function cmdInfo(args) {
-    const dir = path.resolve(String(args.dir || process.env.BOT_WA_DIR || '/data/home/bot_wa'));
+    const { dir, app } = profileContext(args);
+    // Muat .env proyek agar probe PostgreSQL memakai DATABASE_URL yang benar.
+    loadEnvIntoProcess(dir);
     const info = {
         ok: true,
+        profile: app.profile,
+        profileName: app.name,
         dir,
         host: os.hostname(),
         nodeVersion: process.version,
         platform: `${process.platform}-${process.arch}`,
-        postgres: { connected: false, counts: null },
+        postgres: { connected: false, counts: null, required: app.postgres.required === true, used: false },
+        state: { files: {}, requiredOk: true, missing: [] },
         env: { exists: false },
-        auth: { exists: false, credsValid: false, files: 0 },
-        deps: { betterSqlite3: false, baileys: false, sharp: false, dotenv: false },
-        tools: { ffmpeg: false, ffprobe: false, ytdlp: false, venvPython: false, sodl: false, autoclip: false, stylemimic: false },
+        auth: { exists: false, credsValid: false, files: 0, required: !!(app.state.authDir && app.state.requireAuthCreds) },
+        deps: {},
+        packages: {},
+        tools: {},
         dirWritable: false,
         tmpWritable: false,
     };
     try { fs.accessSync(dir, fs.constants.W_OK); info.dirWritable = true; } catch {}
-    const tmpDir = process.env.TMPDIR || '/data/tmp';
+    const tmpDir = process.env.TMPDIR || app.node.tmpDir || '/data/tmp';
     try { fs.accessSync(tmpDir, fs.constants.W_OK); info.tmpWritable = true; } catch {}
 
-    try {
-        const counts = await readTableCounts(dir);
-        info.postgres.connected = true;
-        info.postgres.counts = counts;
-    } catch {}
+    if (usesPostgres(app)) {
+        info.postgres.used = true;
+        const probe = await probeDb(dir, app);
+        info.postgres.connected = probe.connected;
+        info.postgres.counts = probe.counts;
+    }
 
+    const requiredSet = new Set(app.state.requiredFiles || []);
+    const checked = new Set();
+    for (const rel of app.state.files) {
+        const exists = fs.existsSync(path.join(dir, rel));
+        info.state.files[rel] = exists;
+        checked.add(rel);
+        if (requiredSet.has(rel) && !exists) info.state.missing.push(rel);
+    }
+    for (const rel of app.state.requiredFiles || []) {
+        if (!checked.has(rel) && !fs.existsSync(path.join(dir, rel))) info.state.missing.push(rel);
+    }
+    info.state.requiredOk = info.state.missing.length === 0;
     info.env.exists = fs.existsSync(path.join(dir, '.env'));
-    const authDir = path.join(dir, AUTH_DIR);
-    info.auth.exists = fs.existsSync(authDir);
-    info.auth.files = listAuthFiles(authDir).length;
-    try { JSON.parse(fs.readFileSync(path.join(authDir, 'creds.json'), 'utf8')); info.auth.credsValid = true; } catch {}
-    for (const pkg of ['better-sqlite3', '@whiskeysockets/baileys', 'sharp', 'dotenv']) {
+
+    if (app.state.authDir) {
+        const authAbs = path.join(dir, app.state.authDir);
+        info.auth.exists = fs.existsSync(authAbs);
+        info.auth.files = info.auth.exists ? listAuthFiles(authAbs).length : 0;
         try {
-            require.resolve(pkg, { paths: [dir] });
-            const key = pkg === 'better-sqlite3' ? 'betterSqlite3' : pkg === '@whiskeysockets/baileys' ? 'baileys' : pkg;
-            info.deps[key] = true;
+            JSON.parse(fs.readFileSync(path.join(authAbs, 'creds.json'), 'utf8'));
+            info.auth.credsValid = true;
         } catch {}
     }
-    info.tools.ffmpeg = canRun('ffmpeg', ['-version']);
-    info.tools.ffprobe = canRun('ffprobe', ['-version']);
-    info.tools.ytdlp = canRun('/data/home/venv/bin/yt-dlp', ['--version']);
-    info.tools.venvPython = fs.existsSync('/data/home/venv/bin/python');
-    info.tools.sodl = fs.existsSync('/data/workspace/videoworker/sodl.py');
-    info.tools.autoclip = fs.existsSync('/data/workspace/videoworker/autoclip.py');
-    info.tools.stylemimic = fs.existsSync('/data/workspace/videoworker/stylemimic.py');
+
+    for (const pkg of app.checks.deps || []) {
+        let ok = false;
+        try {
+            require.resolve(pkg, { paths: [dir] });
+            ok = true;
+        } catch {}
+        info.packages[pkg] = ok;
+        info.deps[DEP_ALIASES[pkg] || pkg] = ok;
+    }
+
+    const toolChecks = app.checks.toolChecks || {};
+    for (const [name, check] of Object.entries(toolChecks)) {
+        let ok = false;
+        if (check.type === 'exists') {
+            const target = path.isAbsolute(check.path) ? check.path : path.resolve(dir, check.path);
+            ok = fs.existsSync(target);
+        } else {
+            const target = check.path || check.command;
+            const cmdArgs = Array.isArray(check.args) && check.args.length ? check.args : ['--version'];
+            ok = canRun(target, cmdArgs);
+        }
+        info.tools[name] = ok;
+    }
+    for (const name of LEGACY_TOOLS) {
+        if (!(name in info.tools)) info.tools[name] = false;
+    }
+
     info.lastPack = (() => {
         try {
             const p = JSON.parse(fs.readFileSync(path.join(dir, 'staging', 'last_pack.json'), 'utf8'));
@@ -590,9 +806,11 @@ async function main() {
     if (cmd === 'pack') await cmdPack(args);
     else if (cmd === 'extract') await cmdExtract(args);
     else if (cmd === 'info') await cmdInfo(args);
-    else if (cmd === 'fingerprint') console.log(JSON.stringify({ ok: true, fingerprint: computeFingerprint(path.resolve(String(args.dir || '/data/home/bot_wa')), resolveExtraPaths(args)) }));
-    else {
-        console.error('Pemakaian: node state_snapshot.mjs <pack|extract|info|fingerprint> [--dir DIR] [--out FILE] [--force]');
+    else if (cmd === 'fingerprint') {
+        const { dir, app } = profileContext(args);
+        console.log(JSON.stringify({ ok: true, profile: app.profile, fingerprint: computeFingerprint(dir, extraPathsFor(dir, app, args), app) }));
+    } else {
+        console.error('Pemakaian: node state_snapshot.mjs <pack|extract|info|fingerprint> [--dir DIR] [--config FILE] [--out FILE] [--force]');
         process.exit(2);
     }
 }

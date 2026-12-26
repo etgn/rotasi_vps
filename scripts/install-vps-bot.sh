@@ -19,6 +19,7 @@
 #   --insta-ssh-host HOST       hostname gateway SSH Instabox (default ssh.instabox.sh)
 #   --insta-ssh-port PORT       port gateway SSH Instabox (default 2222)
 #   --insta-users u1,u2,u3,u4   user ibssh_... untuk vps-insta, vps-insta-2, vps-insta-3, vps-insta-4
+#   --app-config FILE           salin app_config.json (profil universal, tanpa secret!) ke sv_runtime/app_config.json
 #   --force-cloudflared         unduh ulang cloudflared
 #   --skip-packages             lewati apk add
 #   --skip-start                jangan start/restart layanan OpenRC
@@ -49,6 +50,7 @@ INSTA_USER_1="${VPS_INSTA_1_USER:-}"
 INSTA_USER_2="${VPS_INSTA_2_USER:-}"
 INSTA_USER_3="${VPS_INSTA_3_USER:-}"
 INSTA_USER_4="${VPS_INSTA_4_USER:-}"
+APP_CONFIG_FILE="${APP_CONFIG_FILE:-}"
 FORCE_CF=0
 SKIP_PACKAGES=0
 SKIP_START=0
@@ -76,6 +78,7 @@ while [ $# -gt 0 ]; do
         --insta-ssh-host)     INSTA_SSH_HOST="${2:-}"; shift 2 ;;
         --insta-ssh-port)     INSTA_SSH_PORT="${2:-}"; shift 2 ;;
         --insta-users)        INSTA_USERS_CSV="${2:-}"; shift 2 ;;
+        --app-config)         APP_CONFIG_FILE="${2:-}"; shift 2 ;;
         --force-cloudflared)  FORCE_CF=1; shift ;;
         --skip-packages)      SKIP_PACKAGES=1; shift ;;
         --skip-start)         SKIP_START=1; shift ;;
@@ -149,6 +152,9 @@ sv_dashboard.html
 sv_users.js
 sv_agent.js
 sv_collector.js
+app_profile.mjs
+app_runner.mjs
+lease_guard.mjs
 index.js
 sv_tools.js
 gemini_pool.js
@@ -169,6 +175,16 @@ for f in $ROOT_FILES; do put_file "$f" 600; done
 put_file "src/rich.js" 600
 for f in build cf connection diagnostics errors index large pool protocol query result socket startup subscribe types; do
     put_file "src/pg/${f}.js" 600
+done
+
+# Template app_config universal (tanpa secret; isi manual di server).
+mkdir -p "${BOT_DIR}/templates"
+chmod 700 "${BOT_DIR}/templates"
+for tpl in app_config.generic.example instabox_keys.json.example machine_ids.json.example; do
+    if [ -f "$SRC_DIR/templates/$tpl" ]; then
+        cp -f "$SRC_DIR/templates/$tpl" "${BOT_DIR}/templates/$tpl"
+        chmod 600 "${BOT_DIR}/templates/$tpl"
+    fi
 done
 
 # Node runtime dependency npm (dibutuhkan untuk seeding/validasi & fallback sinkronisasi supervisor)
@@ -289,6 +305,17 @@ fi
 for ((_i=1; _i<=30; _i++)); do pg_isready -h 127.0.0.1 -p 5432 -q && break; sleep 1; done
 PGPASSWORD="$DB_PASSWORD" psql -h 127.0.0.1 -p 5432 -U botwa -d botwa -tAc "SELECT 1" >/dev/null 2>&1 || die "koneksi PostgreSQL botwa@127.0.0.1:5432 gagal"
 log "PostgreSQL siap: database botwa, role botwa (password tersimpan di .env mode 600)"
+
+# ----- 6b. app_config.json opsional (profil universal / generic) -----
+if [ -n "$APP_CONFIG_FILE" ]; then
+    [ -f "$APP_CONFIG_FILE" ] || die "file --app-config tidak ditemukan: $APP_CONFIG_FILE"
+    node -e 'const fs=require("fs");const o=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));if(!o||typeof o!=="object"||Array.isArray(o))throw new Error("harus objek JSON");' "$APP_CONFIG_FILE" || die "format --app-config tidak valid"
+    cp -f "$APP_CONFIG_FILE" "${DATA_DIR}/app_config.json"
+    chmod 600 "${DATA_DIR}/app_config.json"
+    log "app_config.json disalin ke ${DATA_DIR}/app_config.json (pastikan tanpa secret; gunakan .env)"
+else
+    log "profil bawaan dipakai (whatsapp-bot) bila ${DATA_DIR}/app_config.json belum ada"
+fi
 
 # ----- 7. File .env dan konfigurasi runtime -----
 if [ ! -f "${BOT_DIR}/.env" ]; then

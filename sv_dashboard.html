@@ -277,7 +277,14 @@ var MODE = BOOT.mode === 'web' ? 'web' : 'card';
 document.body.classList.add(MODE === 'web' ? 'mode-web' : 'mode-card');
 
 var $ = function (sel, root) { return (root || document).querySelector(sel); };
-var VPS_ORDER = ['vps-bot', 'vps-insta', 'vps-insta-2', 'vps-insta-3', 'vps-insta-4'];
+var CONTROL_AGENT_ID = (BOOT && BOOT.controlAgentId) || 'vps-bot';
+var DEFAULT_VPS_ORDER = [CONTROL_AGENT_ID, 'vps-insta', 'vps-insta-2', 'vps-insta-3', 'vps-insta-4'];
+var VPS_ORDER = (BOOT && Array.isArray(BOOT.agentIds) && BOOT.agentIds.length) ? BOOT.agentIds.slice() : DEFAULT_VPS_ORDER.slice();
+if (VPS_ORDER.indexOf(CONTROL_AGENT_ID) < 0) VPS_ORDER.unshift(CONTROL_AGENT_ID);
+// Juga tampilkan node yang muncul di snapshot walau tidak terdaftar di env.
+Object.keys((BOOT && BOOT.initial && BOOT.initial.vps) || {}).forEach(function (id) {
+  if (VPS_ORDER.indexOf(id) < 0) VPS_ORDER.push(id);
+});
 var VPS_ROLE = {
   'vps-bot': 'Bot utama · hub sinkronisasi',
   'vps-insta': 'Instabox 1 · worker komputasi',
@@ -285,6 +292,9 @@ var VPS_ROLE = {
   'vps-insta-3': 'Instabox 3 · worker komputasi',
   'vps-insta-4': 'Instabox 4 · worker komputasi'
 };
+VPS_ORDER.forEach(function (id) {
+  if (!VPS_ROLE[id]) VPS_ROLE[id] = id === CONTROL_AGENT_ID ? 'Control · hub sinkronisasi' : 'Worker komputasi';
+});
 var GAUGE_C = 2 * Math.PI * 31;
 var state = {
   mode: MODE,

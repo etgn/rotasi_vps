@@ -1,12 +1,27 @@
 // ===== pg_db.js — PostgreSQL Wrapper (Async API kompatibel SQLite + Tunnel Wait) =====
 import postgres from './src/pg/index.js';
-import dotenv from 'dotenv';
 import fs from 'fs';
 import path from 'path';
 import net from 'net';
 import { ensurePgTunnel } from './pg_tunnel.js';
 
-dotenv.config();
+// Muat .env dari cwd tanpa dependensi npm (agar modul inti juga bisa dipakai
+// profil universal tanpa `npm install dotenv`).
+try {
+    const text = fs.readFileSync(path.join(process.cwd(), '.env'), 'utf8');
+    for (const line of text.split(/\r?\n/)) {
+        const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
+        if (!m || Object.prototype.hasOwnProperty.call(process.env, m[1])) continue;
+        let val = m[2].trim();
+        if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+            val = val.slice(1, -1);
+        } else {
+            const hash = val.search(/\s+#/);
+            if (hash >= 0) val = val.slice(0, hash).trim();
+        }
+        process.env[m[1]] = val;
+    }
+} catch {}
 
 let dbInstance = null;
 let sqlClient = null;

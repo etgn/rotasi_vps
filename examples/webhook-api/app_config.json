@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "profile": "generic",
+  "name": "Contoh Webhook/API (Node stdlib)",
+  "primaryService": "sv-app",
+  "requireConnected": true,
+  "postgres": { "required": false, "tables": [] },
+  "state": {
+    "files": [".env", "data.json"],
+    "requiredFiles": [],
+    "authDir": null,
+    "requireAuthCreds": false,
+    "extraDirs": {},
+    "dashboardUsers": false,
+    "allowNoVault": true,
+    "allowEmpty": true
+  },
+  "runtime": {
+    "mode": "auto",
+    "files": [],
+    "requiredFiles": [
+      "app_profile.mjs",
+      "app_runner.mjs",
+      "lease_guard.mjs",
+      "state_snapshot.mjs",
+      "snapshot_transfer.mjs"
+    ],
+    "entry": "app_runner.mjs",
+    "docFiles": [],
+    "sourceDir": "/root/bot_wa_app"
+  },
+  "checks": {
+    "deps": [],
+    "toolChecks": {
+      "node": { "type": "command", "command": "node", "args": ["--version"] }
+    },
+    "requiredTools": ["node"]
+  },
+  "run": {
+    "command": ["node", "server.mjs"],
+    "cwd": ".",
+    "env": {},
+    "healthUrl": "http://127.0.0.1:8080/health",
+    "healthIntervalMs": 10000,
+    "gracefulStopMs": 10000,
+    "loadDotEnv": true
+  },
+  "node": { "dir": "/data/home/app", "tmpDir": "/data/tmp" },
+  "sidecar": { "opencode": false }
+}

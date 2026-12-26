@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "profile": "generic",
+  "name": "Contoh Bot Telegram (long polling)",
+  "primaryService": "sv-app",
+  "requireConnected": true,
+  "postgres": { "required": false, "tables": [] },
+  "state": {
+    "files": [".env", "offset.json"],
+    "requiredFiles": [".env"],
+    "authDir": null,
+    "requireAuthCreds": false,
+    "extraDirs": {},
+    "dashboardUsers": false,
+    "allowNoVault": false,
+    "allowEmpty": false
+  },
+  "runtime": {
+    "mode": "auto",
+    "files": [],
+    "requiredFiles": [
+      "app_profile.mjs",
+      "app_runner.mjs",
+      "lease_guard.mjs",
+      "state_snapshot.mjs",
+      "snapshot_transfer.mjs"
+    ],
+    "entry": "app_runner.mjs",
+    "docFiles": [],
+    "sourceDir": "/root/bot_wa_app"
+  },
+  "checks": {
+    "deps": [],
+    "toolChecks": {
+      "python3": { "type": "command", "command": "python3", "args": ["--version"] }
+    },
+    "requiredTools": ["python3"]
+  },
+  "run": {
+    "command": ["python3", "bot.py"],
+    "cwd": ".",
+    "env": { "PYTHONUNBUFFERED": "1" },
+    "healthUrl": "",
+    "healthIntervalMs": 15000,
+    "gracefulStopMs": 10000,
+    "loadDotEnv": true
+  },
+  "node": { "dir": "/data/home/app", "tmpDir": "/data/tmp" },
+  "sidecar": { "opencode": false }
+}

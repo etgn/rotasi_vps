@@ -44,7 +44,7 @@ function loadConfig(configPath) {
     const nodeToken = String(cfg?.nodeToken || '').trim();
     const keyB64 = String(cfg?.snapshotKey || '').trim();
     if (!/^https?:\/\//i.test(tunnelUrl)) throw new Error('tunnelUrl tidak valid di config');
-    if (!/^vps-insta(?:-[2-4])?$/.test(nodeId)) throw new Error('nodeId tidak valid di config');
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(nodeId)) throw new Error('nodeId tidak valid di config');
     if (nodeToken.length < 16) throw new Error('nodeToken tidak tersedia di config');
     const key = Buffer.from(keyB64, 'base64');
     if (key.length !== 32) throw new Error('snapshotKey tidak tersedia/tidak valid di config');
@@ -81,7 +81,7 @@ function authHeaders(cfg) {
 async function cmdUpload(args) {
     const file = args._[1];
     if (!file) throw new Error('pemakaian: upload <file>');
-    const cfg = loadConfig(String(args.config || '/data/home/bot_wa/node_config.json'));
+    const cfg = loadConfig(String(args.config || process.env.SV_NODE_CONFIG || '/data/home/bot_wa/node_config.json'));
     const plain = fs.readFileSync(file);
     if (plain.length > MAX_BYTES - HEADER_LEN) throw new Error('snapshot terlalu besar');
     const sha256 = sha256Hex(plain);
@@ -120,7 +120,7 @@ async function cmdDownload(args) {
     if (!out) throw new Error('pemakaian: download <outfile> --id ID --sha256 HASH');
     if (!/^[a-f0-9]{24}$/.test(id)) throw new Error('id tidak valid');
     if (!/^[a-f0-9]{64}$/.test(expected)) throw new Error('sha256 tujuan tidak valid');
-    const cfg = loadConfig(String(args.config || '/data/home/bot_wa/node_config.json'));
+    const cfg = loadConfig(String(args.config || process.env.SV_NODE_CONFIG || '/data/home/bot_wa/node_config.json'));
     const res = await fetch(`${cfg.tunnelUrl}/internal/snapshot/download/${id}`, {
         headers: authHeaders(cfg),
         signal: AbortSignal.timeout(45000),

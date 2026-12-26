@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 // ===== cold_supervisor.js — Supervisor cold-standby 4 Instabox (di vps-bot) =====
-// - Lifecycle 4 box lewat REST API: hanya 1 aktif menjalankan bot-wa, 3 lainnya stop.
+// - Universal: semua asumsi proyek (nama service primer, runtime files, deps/tools,
+//   PostgreSQL, auth, sidecar OpenCode, direktori node) mengikuti profil aplikasi
+//   (app_profile.mjs + app_config.json / SV_APP_PROFILE). Default: bot WhatsApp.
+// - Lifecycle 4 box lewat REST API: hanya 1 aktif menjalankan layanan primer (default bot-wa), 3 lainnya stop.
 // - Rotasi berkala (default 5,5 jam, < 6 jam): siapkan box berikutnya -> snapshot
 //   konsisten -> cabut lease & stop bot lama -> snapshot final -> restore ke box
-//   baru -> lease baru -> start bot-wa -> verifikasi heartbeat/WA.
+//   baru -> lease baru -> start layanan primer -> verifikasi heartbeat (+ WA bila profil WA).
 // - Failover otomatis: heartbeat hilang / box cooldown / mati -> cabut lease,
 //   fence box lama, pulihkan snapshot vault terenkripsi terakhir ke box berikut.
 // - Snapshot periodik konsisten (~30s, change-detected) ke vault AES-256-GCM.
@@ -19,6 +22,14 @@ import { fileURLToPath } from 'url';
 import { createInstaboxClient, summarizeMachine } from './sv_instabox_api.js';
 import { createVault, sha256Hex } from './sv_vault.js';
 import { classifySshFailure } from './insta_pool.js';
+import {
+    loadAppProfile,
+    serializeAppProfile,
+    buildRuntimeManifest,
+    resolveNodeDir,
+    resolveNodeTmpDir,
+    usesPostgres,
+} from './app_profile.mjs';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SELF = fileURLToPath(import.meta.url);
@@ -31,50 +42,13 @@ export const DEFAULT_NODES = [
 ];
 
 export const STATUS = { AKTIF: 'AKTIF', STANDBY: 'STANDBY', COOLDOWN: 'COOLDOWN', OFFLINE: 'OFFLINE' };
-const REMOTE_DIR_DEFAULT = '/data/home/bot_wa';
-// File runtime bot yang wajib sama di semua node sebelum restore/start (urutan: state_snapshot dulu).
-const NODE_RUNTIME_FILES = [
-    'state_snapshot.mjs',
-    'snapshot_transfer.mjs',
-    'index.js',
-    'sv_tools.js',
-    'gemini_pool.js',
-    'memory_store.js',
-    'face_memory.js',
-    'vps_status.js',
-    'insta_pool.js',
-    'lease_guard.js',
-    'pg_db.js',
-    'pg_tunnel.js',
-    'sv_users.js',
-    'src/rich.js',
-    'src/pg/build.js',
-    'src/pg/cf.js',
-    'src/pg/connection.js',
-    'src/pg/diagnostics.js',
-    'src/pg/errors.js',
-    'src/pg/index.js',
-    'src/pg/large.js',
-    'src/pg/pool.js',
-    'src/pg/protocol.js',
-    'src/pg/query.js',
-    'src/pg/result.js',
-    'src/pg/socket.js',
-    'src/pg/startup.js',
-    'src/pg/subscribe.js',
-    'src/pg/types.js',
-    'package.json',
-    'opencode-web.service',
-];
-// 4 dokumen (.md) hanya disimpan di vps-bot (/root/bot_wa), tidak pernah disinkronkan
-// ke node worker. Salinan lama di node dibersihkan saat sync agar tidak bentrok.
-const NODE_DOC_FILES = ['aturan.md', 'ingatan.md', 'roadmap.md', 'log.md'];
+// Semua asumsi per-proyek (nama service, runtime files, deps/tools, direktori state,
+// PostgreSQL, auth WhatsApp, sidecar OpenCode) berasal dari profil aplikasi di app_profile.mjs.
 const SNAP_MAGIC = Buffer.from('SVSNAP1');
 const SNAP_HEADER_LEN = SNAP_MAGIC.length + 12 + 16;
 // Bundle SSH local (dari /public/.ssh/config + key existing) yang disalin ke /data/home/.ssh node.
 const NODE_SSH_BUNDLE_FILES = ['config', 'id_ed25519', 'id_ed25519.pub', 'known_hosts'];
 const NODE_SSH_DIR = '/data/home/.ssh';
-const OPENCODE_DB_REMOTE = '/data/home/insta_state/opencode/data/opencode/opencode.db';
 const realSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function atomicWriteJson(file, obj, mode = 0o600) {
@@ -317,7 +291,31 @@ export function createColdSupervisor(options = {}) {
     const nodes = (options.nodes || DEFAULT_NODES).map((n) => ({ ...n }));
     const nodeById = new Map(nodes.map((n) => [n.id, n]));
     const dataDir = options.dataDir || process.env.SV_DATA_DIR || path.join(MODULE_DIR, 'sv_runtime');
-    const remoteDir = options.remoteDir || process.env.SV_NODE_DIR || REMOTE_DIR_DEFAULT;
+    const app = options.appProfile && typeof options.appProfile === 'object'
+        ? options.appProfile
+        : loadAppProfile({
+            dataDir,
+            dir: MODULE_DIR,
+            configPath: options.appConfigPath || options.appConfigFile || '',
+            profileId: options.profileId || '',
+        });
+    const remoteDir = resolveNodeDir(app, { remoteDir: options.remoteDir || '' });
+    const remoteTmpDir = resolveNodeTmpDir(app);
+    const primaryService = app.primaryService || 'sv-app';
+    const opencodeEnabled = app.sidecar?.opencode === true;
+    const docFiles = Array.isArray(app.runtime.docFiles) ? app.runtime.docFiles : [];
+    const appConfigPayload = JSON.stringify(serializeAppProfile(app), null, 2) + '\n';
+    const appConfigHash = sha256Hex(Buffer.from(appConfigPayload));
+    const opencodeDbRemote = options.opencodeDbRemote
+        || process.env.SV_OPENCODE_DB_REMOTE
+        || path.posix.join(app.state.extraDirs?.insta_state || '/data/home/insta_state', 'opencode', 'data', 'opencode', 'opencode.db');
+    const runtimeManifest = buildRuntimeManifest(app, {
+        moduleDir: MODULE_DIR,
+        runtimeSourceDir: options.runtimeSourceDir || process.env.SV_RUNTIME_SOURCE_DIR || '',
+    });
+    const runtimeFiles = runtimeManifest.files.slice();
+    const runtimeFallbackByRel = new Map(runtimeManifest.entries.map((e) => [e.rel, e.fallbackPath]));
+    const runtimeRequired = new Set([...(app.runtime.requiredFiles || []), 'state_snapshot.mjs']);
     const stateFile = options.stateFile || path.join(dataDir, 'cold_supervisor_state.json');
     const poolStateFile = options.poolStateFile || path.join(dataDir, 'insta_pool_state.json');
     const leaseFile = options.leaseFile || path.join(dataDir, 'bot_lease.json');
@@ -356,6 +354,8 @@ export function createColdSupervisor(options = {}) {
 
     let loggerSink = options.logger || ((...args) => console.log(...args));
     const log = (...args) => { try { loggerSink(...args); } catch {} };
+    for (const w of runtimeManifest.warnings || []) log('profil runtime:', w);
+    log('profil aplikasi:', app.profile, '| service', primaryService, '| nodeDir', remoteDir, '| tmpDir', remoteTmpDir, '| runtime files', runtimeFiles.length, '| opencode', opencodeEnabled ? 'on' : 'off');
     const vault = options.vault || createVault({
         dir: path.join(dataDir, 'vault'),
         keyFile: path.join(dataDir, 'vault', 'vault.key'),
@@ -478,6 +478,7 @@ export function createColdSupervisor(options = {}) {
     let bootedAt = now();
     let running = false;
     let timer = null;
+    let lastAppConfigSyncAt = 0;
 
     function leaseDoc() {
         return {
@@ -697,7 +698,7 @@ export function createColdSupervisor(options = {}) {
         const node = nodeById.get(nodeId);
         const ns = state.nodes[nodeId];
         if (!node || !ns) return { ok: false, kind: 'config', error: 'node tidak dikenal' };
-        const cmd = `cd ${shq(remoteDir)} && hostname && printf 'SVC:%s\\n' "$(sudo -n systemctl is-active bot-wa 2>/dev/null || true)" && printf 'UPTIME:%s\\n' "$(cut -d. -f1 /proc/uptime 2>/dev/null || echo 0)"`;
+        const cmd = `cd ${shq(remoteDir)} && hostname && printf 'SVC:%s\\n' "$(sudo -n systemctl is-active ${shq(primaryService)} 2>/dev/null || true)" && printf 'UPTIME:%s\\n' "$(cut -d. -f1 /proc/uptime 2>/dev/null || echo 0)"`;
         const res = await ssh.run(node.sshHost, cmd, { timeoutMs: 10000 });
         if (res.code === 0) {
             const lines = String(res.stdout || '').split(/\r?\n/).map((l) => l.trim());
@@ -718,14 +719,28 @@ export function createColdSupervisor(options = {}) {
         return { ok: false, kind: 'offline', error: safeErr(res.stderr || cls?.message || `exit ${res.code}`) };
     }
 
+    const DEP_ALIASES = {
+        'better-sqlite3': 'betterSqlite3',
+        '@whiskeysockets/baileys': 'baileys',
+        sharp: 'sharp',
+        dotenv: 'dotenv',
+    };
+
     function workerReadyOf(info) {
         if (!info || info.ok !== true) return { ok: false, error: 'info tidak valid' };
-        if (!info.dirWritable) return { ok: false, error: 'direktori bot tidak writable' };
+        if (info.profile && app.profile && info.profile !== app.profile) {
+            return { ok: false, error: `profil node ${info.profile} tidak cocok dengan ${app.profile}` };
+        }
+        if (!info.dirWritable) return { ok: false, error: 'direktori aplikasi tidak writable' };
         if (!info.tmpWritable) return { ok: false, error: 'TMPDIR tidak writable' };
         const d = info.deps || {};
-        if (!d.betterSqlite3 || !d.baileys || !d.sharp || !d.dotenv) return { ok: false, error: 'dependensi npm belum lengkap' };
+        const packages = info.packages || {};
+        for (const pkg of app.checks.deps || []) {
+            const alias = DEP_ALIASES[pkg] || pkg;
+            if (!d[alias] && packages[pkg] !== true) return { ok: false, error: `dependensi npm ${pkg} belum lengkap` };
+        }
         const tools = info.tools || {};
-        for (const t of ['ffmpeg', 'ffprobe', 'ytdlp', 'venvPython', 'sodl', 'autoclip', 'stylemimic']) {
+        for (const t of app.checks.requiredTools || []) {
             if (!tools[t]) return { ok: false, error: `tool ${t} belum tersedia` };
         }
         return { ok: true };
@@ -734,7 +749,7 @@ export function createColdSupervisor(options = {}) {
     async function fetchRemoteInfo(nodeId) {
         const node = nodeById.get(nodeId);
         if (!node) return { ok: false, kind: 'config', error: 'node tidak dikenal' };
-        const cmd = `cd ${shq(remoteDir)} && TMPDIR=/data/tmp node ${shq(`${remoteDir}/state_snapshot.mjs`)} info --dir ${shq(remoteDir)}`;
+        const cmd = `cd ${shq(remoteDir)} && TMPDIR=${shq(remoteTmpDir)} node ${shq(`${remoteDir}/state_snapshot.mjs`)} info --dir ${shq(remoteDir)}`;
         const res = await ssh.run(node.sshHost, cmd, { timeoutMs: 15000 });
         const info = parseLastJson(res.stdout);
         if (res.code === 0 && info && info.ok === true) return { ok: true, info };
@@ -758,9 +773,14 @@ export function createColdSupervisor(options = {}) {
             const pg = r.info.postgres || {};
             const env = r.info.env || {};
             const auth = r.info.auth || {};
-            if (!pg.connected) return { ok: false, kind: 'error', error: 'koneksi PostgreSQL gagal', info: r.info };
-            if (!env.exists) return { ok: false, kind: 'error', error: '.env belum ada', info: r.info };
-            if (!auth.credsValid) return { ok: false, kind: 'error', error: 'auth creds.json belum valid', info: r.info };
+            const st = r.info.state || {};
+            if (usesPostgres(app) && !pg.connected) return { ok: false, kind: 'error', error: 'koneksi PostgreSQL gagal', info: r.info };
+            if ((app.state.requiredFiles || []).includes('.env') && !env.exists) return { ok: false, kind: 'error', error: '.env belum ada', info: r.info };
+            if (app.state.authDir && app.state.requireAuthCreds && !auth.credsValid) return { ok: false, kind: 'error', error: 'auth creds.json belum valid', info: r.info };
+            if (st.requiredOk === false) {
+                const missing = Array.isArray(st.missing) && st.missing.length ? st.missing.join(', ') : 'state wajib';
+                return { ok: false, kind: 'error', error: `state wajib hilang: ${missing}`, info: r.info };
+            }
         }
         return { ok: true, info: r.info };
     }
@@ -779,10 +799,11 @@ export function createColdSupervisor(options = {}) {
 
     async function cleanupNodeDocs(node, nodeId) {
         // Dokumen .md hanya kanonik di vps-bot; hapus salinan lama di node worker.
+        if (!docFiles.length) return;
         try {
             const clean = await ssh.run(
                 node.sshHost,
-                `cd ${shq(remoteDir)} && for f in ${NODE_DOC_FILES.map(shq).join(' ')}; do if [ -e "$f" ]; then rm -f -- "$f" && printf '%s\\n' "$f"; fi; done`,
+                `cd ${shq(remoteDir)} && for f in ${docFiles.map(shq).join(' ')}; do if [ -e "$f" ]; then rm -f -- "$f" && printf '%s\\n' "$f"; fi; done`,
                 { timeoutMs: 15000 }
             );
             if (clean && clean.code === 0) {
@@ -796,6 +817,27 @@ export function createColdSupervisor(options = {}) {
         }
     }
 
+    // Sinkronkan app_config.json ternormalisasi ke node agar state_snapshot/app_runner
+    // di node memakai profil yang sama dengan supervisor (tanpa secret; gunakan .env).
+    // Selalu dikirim (bukan hanya profil non-default) agar perpindahan profil di node
+    // lama tidak menyisakan config basi.
+    async function syncNodeAppConfig(nodeId) {
+        const node = nodeById.get(nodeId);
+        if (!node) throw new Error('node tidak dikenal');
+        try {
+            const res = await ssh.run(node.sshHost, `sha256sum ${shq(`${remoteDir}/app_config.json`)} 2>/dev/null || true`, { timeoutMs: 10000 });
+            const cur = String(res.stdout || '').trim().split(/\s+/)[0].toLowerCase();
+            if (cur === appConfigHash) return false;
+        } catch {}
+        const tmpPath = `${remoteDir}/app_config.json.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+        const dstPath = `${remoteDir}/app_config.json`;
+        const cmd = `umask 077 && mkdir -p ${shq(remoteDir)} && cat > ${shq(tmpPath)} && chmod 600 ${shq(tmpPath)} && mv ${shq(tmpPath)} ${shq(dstPath)}`;
+        const res = await ssh.run(node.sshHost, cmd, { input: appConfigPayload, timeoutMs: 15000 });
+        if (res.code !== 0) throw new Error(`sync app_config.json gagal: ${safeErr(res.stderr || `exit ${res.code}`)}`);
+        log('app_config.json node diperbarui:', nodeId, '| profil', app.profile);
+        return true;
+    }
+
     // Sinkronkan file runtime (kode, bukan bot.db/state) dari node aktif (pemegang lease)
     // ke node tujuan sebelum extract snapshot / start / cutover rotasi.
     // vps-bot hanya fallback bila tidak ada node aktif (recovery/bootstrap) atau file opsional
@@ -803,16 +845,15 @@ export function createColdSupervisor(options = {}) {
     async function syncNodeRuntimeFiles(nodeId, opts = {}) {
         const node = nodeById.get(nodeId);
         if (!node) throw new Error('node tidak dikenal');
-        const fallbackDir = options.runtimeSourceDir || MODULE_DIR;
         const activeId = opts.sourceNodeId || state.activeId;
         const sourceId = (activeId && activeId !== nodeId && nodeById.has(activeId)) ? activeId : '';
         const sourceNode = sourceId ? nodeById.get(sourceId) : null;
-        const sourceHashes = sourceNode ? await readRemoteRuntimeHashes(sourceNode, NODE_RUNTIME_FILES) : null;
+        const sourceHashes = sourceNode ? await readRemoteRuntimeHashes(sourceNode, runtimeFiles) : null;
         let sourceLabel = sourceId ? `node aktif ${sourceId}` : 'vps-bot (fallback)';
         const items = [];
         let fallbackUsed = 0;
-        for (const rel of NODE_RUNTIME_FILES) {
-            const required = rel === 'state_snapshot.mjs' || rel === 'index.js';
+        for (const rel of runtimeFiles) {
+            const required = runtimeRequired.has(rel);
             const srcSha = sourceHashes ? sourceHashes.get(rel) : '';
             if (srcSha) {
                 items.push({ rel, sha: srcSha, localPath: '', fromSource: true });
@@ -821,7 +862,7 @@ export function createColdSupervisor(options = {}) {
             if (sourceId && required) {
                 throw new Error(`file runtime wajib hilang di node aktif ${sourceId}: ${rel}`);
             }
-            const fallbackPath = path.join(fallbackDir, rel);
+            const fallbackPath = runtimeFallbackByRel.get(rel) || path.join(MODULE_DIR, rel);
             if (fs.existsSync(fallbackPath)) {
                 items.push({ rel, sha: sha256Hex(fs.readFileSync(fallbackPath)), localPath: fallbackPath, fromSource: false });
                 if (sourceId) {
@@ -832,7 +873,10 @@ export function createColdSupervisor(options = {}) {
                 throw new Error(`file runtime sumber hilang: ${rel}`);
             }
         }
-        if (!items.length) return [];
+        if (!items.length) {
+            await syncNodeAppConfig(nodeId);
+            return [];
+        }
         const targetHashes = await readRemoteRuntimeHashes(node, items.map((it) => it.rel));
         let changed = items.filter((it) => targetHashes.get(it.rel) !== it.sha);
         const needPull = changed.filter((it) => it.fromSource);
@@ -852,8 +896,8 @@ export function createColdSupervisor(options = {}) {
                     it.localPath = staged;
                     continue;
                 }
-                const required = it.rel === 'state_snapshot.mjs' || it.rel === 'index.js';
-                const fallbackPath = path.join(fallbackDir, it.rel);
+                const required = runtimeRequired.has(it.rel);
+                const fallbackPath = runtimeFallbackByRel.get(it.rel) || path.join(MODULE_DIR, it.rel);
                 if (!required && fs.existsSync(fallbackPath)) {
                     it.localPath = fallbackPath;
                     it.sha = sha256Hex(fs.readFileSync(fallbackPath));
@@ -884,6 +928,7 @@ export function createColdSupervisor(options = {}) {
             log('runtime node diperbarui:', nodeId, it.rel, '←', sourceLabel);
         }
         await cleanupNodeDocs(node, nodeId);
+        await syncNodeAppConfig(nodeId);
         if (changed.length) log('runtime node sinkron:', sourceId || 'vps-bot', '→', nodeId, `(${changed.length} file, sumber ${sourceLabel})`);
         return changed.map((it) => it.rel);
     }
@@ -893,11 +938,11 @@ export function createColdSupervisor(options = {}) {
         const sourceNode = nodeById.get(sourceId);
         const targetNode = nodeById.get(targetId);
         if (!sourceNode || !targetNode) throw new Error('node verifikasi runtime tidak dikenal');
-        const sourceHashes = await readRemoteRuntimeHashes(sourceNode, NODE_RUNTIME_FILES);
-        const targetHashes = await readRemoteRuntimeHashes(targetNode, NODE_RUNTIME_FILES);
+        const sourceHashes = await readRemoteRuntimeHashes(sourceNode, runtimeFiles);
+        const targetHashes = await readRemoteRuntimeHashes(targetNode, runtimeFiles);
         const missingSource = [];
         const mismatched = [];
-        for (const rel of NODE_RUNTIME_FILES) {
+        for (const rel of runtimeFiles) {
             const srcSha = sourceHashes.get(rel);
             if (!srcSha) { missingSource.push(rel); continue; }
             if (targetHashes.get(rel) !== srcSha) mismatched.push(rel);
@@ -942,6 +987,7 @@ export function createColdSupervisor(options = {}) {
     }
 
     async function installOpencodeUnitOnNode(nodeId) {
+        if (!opencodeEnabled) return;
         const node = nodeById.get(nodeId);
         if (!node) throw new Error('node tidak dikenal');
         const unitRemote = `${remoteDir}/opencode-web.service`;
@@ -951,6 +997,7 @@ export function createColdSupervisor(options = {}) {
     }
 
     async function stopOpencodeOnNode(nodeId) {
+        if (!opencodeEnabled) return true;
         const node = nodeById.get(nodeId);
         if (!node) return false;
         try {
@@ -964,9 +1011,10 @@ export function createColdSupervisor(options = {}) {
     }
 
     async function checkpointOpencodeOnNode(nodeId) {
+        if (!opencodeEnabled) return { ok: true, skipped: true };
         const node = nodeById.get(nodeId);
         if (!node) throw new Error('node tidak dikenal');
-        const script = `const fs=require("fs");const p=${JSON.stringify(OPENCODE_DB_REMOTE)};if(!fs.existsSync(p)){console.log(JSON.stringify({ok:true,skipped:true}));process.exit(0);}const D=require(process.cwd()+"/node_modules/better-sqlite3");const db=new D(p);try{db.pragma("busy_timeout = 5000");const r=db.pragma("wal_checkpoint(TRUNCATE)");console.log(JSON.stringify({ok:true,result:r}));}catch(e){console.log(JSON.stringify({ok:false,error:String((e&&e.message)||e)}));process.exitCode=1;}finally{try{db.close();}catch{}}`;
+        const script = `const fs=require("fs");const p=${JSON.stringify(opencodeDbRemote)};if(!fs.existsSync(p)){console.log(JSON.stringify({ok:true,skipped:true}));process.exit(0);}const D=require(process.cwd()+"/node_modules/better-sqlite3");const db=new D(p);try{db.pragma("busy_timeout = 5000");const r=db.pragma("wal_checkpoint(TRUNCATE)");console.log(JSON.stringify({ok:true,result:r}));}catch(e){console.log(JSON.stringify({ok:false,error:String((e&&e.message)||e)}));process.exitCode=1;}finally{try{db.close();}catch{}}`;
         const res = await ssh.run(node.sshHost, `cd ${shq(remoteDir)} && node -e ${shq(script)}`, { timeoutMs: 20000 });
         const out = parseLastJson(res.stdout);
         if (res.code !== 0 || !out || out.ok !== true) {
@@ -976,6 +1024,7 @@ export function createColdSupervisor(options = {}) {
     }
 
     async function startOpencodeOnNode(nodeId) {
+        if (!opencodeEnabled) return { ok: true, skipped: true };
         const node = nodeById.get(nodeId);
         if (!node) throw new Error('node tidak dikenal');
         const waitScript = `(async()=>{for(let i=0;i<80;i++){try{const r=await fetch("http://127.0.0.1:4096/global/health",{signal:AbortSignal.timeout(2500)});if(r.ok){const txt=await r.text();let j=null;try{j=JSON.parse(txt);}catch{}if(j&&j.healthy===true){console.log(JSON.stringify({ok:true,version:j.version||""}));process.exit(0);}if(!j&&/<html/i.test(txt)){const r2=await fetch("http://127.0.0.1:4096/",{signal:AbortSignal.timeout(2500)});if(r2.ok){console.log(JSON.stringify({ok:true,version:"v2-http"}));process.exit(0);}}}}catch{}await new Promise(r=>setTimeout(r,1000));}console.log(JSON.stringify({ok:false,error:"health_timeout"}));process.exit(1);})()`;
@@ -1015,6 +1064,7 @@ export function createColdSupervisor(options = {}) {
             epoch: state.epoch,
             heartbeatIntervalMs: 5000,
             leaseGraceMs: 45000,
+            appProfile: app.profile,
             updatedAt: now(),
         };
         const res = await writeNodeConfigFile(node, cfg);
@@ -1165,7 +1215,9 @@ export function createColdSupervisor(options = {}) {
     async function packRemoteNode(nodeId, { force = false } = {}) {
         const node = nodeById.get(nodeId);
         if (!node) throw new Error('node tidak dikenal');
-        const cmd = `cd ${shq(remoteDir)} && TMPDIR=/data/tmp node ${shq(`${remoteDir}/state_snapshot.mjs`)} pack --dir ${shq(remoteDir)}${force ? ' --force' : ''}`;
+        // Pastikan state_snapshot di node memakai profil yang sama sebelum pack.
+        await syncNodeAppConfig(nodeId);
+        const cmd = `cd ${shq(remoteDir)} && TMPDIR=${shq(remoteTmpDir)} node ${shq(`${remoteDir}/state_snapshot.mjs`)} pack --dir ${shq(remoteDir)}${force ? ' --force' : ''}`;
         const res = await ssh.run(node.sshHost, cmd, { timeoutMs: 120000 });
         const pack = parseLastJson(res.stdout);
         if (res.code !== 0 || !pack || pack.ok !== true) {
@@ -1189,7 +1241,7 @@ export function createColdSupervisor(options = {}) {
         let buffer;
         if (snapshotViaTunnel) {
             // Transfer terenkripsi lewat tunnel HTTPS (proxy SSH memutus transfer besar).
-            const cmd = `cd ${shq(remoteDir)} && TMPDIR=/data/tmp node ${shq(`${remoteDir}/snapshot_transfer.mjs`)} upload ${shq(pack.file)} --config ${shq(`${remoteDir}/node_config.json`)}`;
+            const cmd = `cd ${shq(remoteDir)} && TMPDIR=${shq(remoteTmpDir)} node ${shq(`${remoteDir}/snapshot_transfer.mjs`)} upload ${shq(pack.file)} --config ${shq(`${remoteDir}/node_config.json`)}`;
             const up = await ssh.run(node.sshHost, cmd, { timeoutMs: 45000 });
             const upOut = parseLastJson(up.stdout);
             if (up.code !== 0 || !upOut || upOut.ok !== true || !/^[a-f0-9]{24}$/.test(String(upOut.id || ''))) {
@@ -1250,6 +1302,8 @@ export function createColdSupervisor(options = {}) {
         if (!node) throw new Error('node tidak dikenal');
         if (!Buffer.isBuffer(buffer)) throw new Error('buffer snapshot tidak valid');
         if (sha256Hex(buffer) !== expectedSha) throw new Error('buffer snapshot tidak cocok dengan sha256');
+        // Profil harus sudah benar di node tujuan sebelum extract memvalidasi arsip.
+        await syncNodeAppConfig(nodeId);
         const base = `push-${nodeId}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.tar.gz`;
         const staging = `${remoteDir}/staging`;
         const remoteTar = `${staging}/${base}`;
@@ -1264,7 +1318,7 @@ export function createColdSupervisor(options = {}) {
             fs.renameSync(tmpOut, outboxFile);
             try {
                 await pushTransferConfig(nodeId);
-                const dlCmd = `umask 077 && cd ${shq(remoteDir)} && TMPDIR=/data/tmp node ${shq(`${remoteDir}/snapshot_transfer.mjs`)} download ${shq(remoteTar)} --id ${shq(id)} --sha256 ${shq(expectedSha)} --config ${shq(`${remoteDir}/node_config.json`)}`;
+                const dlCmd = `umask 077 && cd ${shq(remoteDir)} && TMPDIR=${shq(remoteTmpDir)} node ${shq(`${remoteDir}/snapshot_transfer.mjs`)} download ${shq(remoteTar)} --id ${shq(id)} --sha256 ${shq(expectedSha)} --config ${shq(`${remoteDir}/node_config.json`)}`;
                 const dlRes = await ssh.run(node.sshHost, dlCmd, { timeoutMs: 120000 });
                 const dlOut = parseLastJson(dlRes.stdout);
                 if (dlRes.code !== 0 || !dlOut || dlOut.ok !== true) {
@@ -1273,7 +1327,7 @@ export function createColdSupervisor(options = {}) {
                 if (String(dlOut.sha256 || '').toLowerCase() !== String(expectedSha).toLowerCase()) {
                     throw new Error('sha256 snapshot di node tidak cocok');
                 }
-                const ex = await ssh.run(node.sshHost, `cd ${shq(remoteDir)} && TMPDIR=/data/tmp node ${shq(`${remoteDir}/state_snapshot.mjs`)} extract ${shq(remoteTar)} --dir ${shq(remoteDir)}`, { timeoutMs: 120000 });
+                const ex = await ssh.run(node.sshHost, `cd ${shq(remoteDir)} && TMPDIR=${shq(remoteTmpDir)} node ${shq(`${remoteDir}/state_snapshot.mjs`)} extract ${shq(remoteTar)} --dir ${shq(remoteDir)}`, { timeoutMs: 120000 });
                 const out = parseLastJson(ex.stdout);
                 if (ex.code !== 0 || !out || out.ok !== true) {
                     throw new Error('extract snapshot gagal: ' + safeErr(out?.error || ex.stderr || `exit ${ex.code}`));
@@ -1300,7 +1354,7 @@ export function createColdSupervisor(options = {}) {
             const vf = await ssh.run(node.sshHost, `sha256sum ${shq(remoteTar)}`, { timeoutMs: 15000 });
             const remoteSha = String(vf.stdout || '').trim().split(/\s+/)[0] || '';
             if (vf.code !== 0 || remoteSha !== expectedSha) throw new Error('sha256 remote tidak cocok setelah upload');
-            const ex = await ssh.run(node.sshHost, `cd ${shq(remoteDir)} && TMPDIR=/data/tmp node ${shq(`${remoteDir}/state_snapshot.mjs`)} extract ${shq(remoteTar)} --dir ${shq(remoteDir)}`, { timeoutMs: 120000 });
+            const ex = await ssh.run(node.sshHost, `cd ${shq(remoteDir)} && TMPDIR=${shq(remoteTmpDir)} node ${shq(`${remoteDir}/state_snapshot.mjs`)} extract ${shq(remoteTar)} --dir ${shq(remoteDir)}`, { timeoutMs: 120000 });
             const out = parseLastJson(ex.stdout);
             if (ex.code !== 0 || !out || out.ok !== true) {
                 throw new Error('extract snapshot gagal: ' + safeErr(out?.error || ex.stderr || `exit ${ex.code}`));
@@ -1465,7 +1519,7 @@ export function createColdSupervisor(options = {}) {
         const node = nodeById.get(nodeId);
         if (!node) return false;
         try {
-            const res = await ssh.run(node.sshHost, `sudo -n systemctl stop bot-wa >/dev/null 2>&1 || true; sudo -n systemctl is-active bot-wa 2>/dev/null || true`, { timeoutMs: 15000 });
+            const res = await ssh.run(node.sshHost, `sudo -n systemctl stop ${shq(primaryService)} >/dev/null 2>&1 || true; sudo -n systemctl is-active ${shq(primaryService)} 2>/dev/null || true`, { timeoutMs: 15000 });
             if (res.code !== 0) return false;
             const last = String(res.stdout || '').trim().split(/\r?\n/).pop() || '';
             return last !== 'active' && last !== 'activating' && last !== 'deactivating';
@@ -1477,9 +1531,15 @@ export function createColdSupervisor(options = {}) {
     async function startBotOnNode(nodeId) {
         const node = nodeById.get(nodeId);
         if (!node) throw new Error('node tidak dikenal');
-        const res = await ssh.run(node.sshHost, `sudo -n systemctl reset-failed bot-wa >/dev/null 2>&1 || true; sudo -n systemctl start bot-wa`, { timeoutMs: 25000 });
-        if (res.code !== 0) throw new Error('start bot-wa gagal: ' + safeErr(res.stderr || `exit ${res.code}`));
+        const res = await ssh.run(node.sshHost, `sudo -n systemctl reset-failed ${shq(primaryService)} >/dev/null 2>&1 || true; sudo -n systemctl start ${shq(primaryService)}`, { timeoutMs: 25000 });
+        if (res.code !== 0) throw new Error(`start ${primaryService} gagal: ` + safeErr(res.stderr || `exit ${res.code}`));
     }
+
+    function heartbeatConnected(hb) {
+        return !!(hb && (hb.appConnected === true || hb.waConnected === true));
+    }
+
+    const notConnectedReason = app.profile === 'whatsapp-bot' ? 'WA tidak tersambung' : 'aplikasi belum siap (appConnected=false)';
 
     async function waitBotReady(nodeId, { timeoutMs = botStartTimeoutMs, minSeenAt = now() } = {}) {
         const attempts = Math.max(1, Math.ceil(timeoutMs / botPollMs));
@@ -1491,7 +1551,7 @@ export function createColdSupervisor(options = {}) {
                 && hb.leaseId === state.leaseId
                 && Number(hb.epoch) === Number(state.epoch)
                 && Number(hb.lastSeenAt) >= minSeenAt - 1000
-                && hb.waConnected === true) {
+                && (!app.requireConnected || heartbeatConnected(hb))) {
                 return hb;
             }
             if (i < attempts - 1) await sleep(botPollMs);
@@ -1962,6 +2022,14 @@ export function createColdSupervisor(options = {}) {
                 return;
             }
             const cfgOk = await ensureConfigPushed();
+            if (now() - lastAppConfigSyncAt >= 60000) {
+                lastAppConfigSyncAt = now();
+                try {
+                    await syncNodeAppConfig(activeId);
+                } catch (err) {
+                    log('sinkron app_config node aktif gagal:', safeErr(err));
+                }
+            }
             const hb = readHeartbeat(activeId);
             const tNow = now();
             const hbMatches = !!(hb
@@ -1975,17 +2043,17 @@ export function createColdSupervisor(options = {}) {
             const fresh = tNow - ref <= heartbeatStaleMs;
             let healthy = fresh;
             let failReason = '';
-            if (hbMatches && hb.waConnected) {
+            if (hbMatches && (!app.requireConnected || heartbeatConnected(hb))) {
                 state.activeWaDownSince = 0;
                 ans.svcActive = true;
                 ans.health = 'online';
                 ans.lastOnlineAt = Math.max(ans.lastOnlineAt || 0, Number(hb.lastSeenAt) || 0);
                 if (!state.draining && ans.lastError && !ans.lastError.startsWith('failover:')) ans.lastError = '';
-            } else if (hbMatches && !hb.waConnected) {
+            } else if (hbMatches && app.requireConnected && !heartbeatConnected(hb)) {
                 if (!state.activeWaDownSince) state.activeWaDownSince = tNow;
                 if (tNow - state.activeWaDownSince > waDownGraceMs) {
                     healthy = false;
-                    failReason = 'WA tidak tersambung';
+                    failReason = notConnectedReason;
                 }
             } else if (!fresh) {
                 healthy = false;
@@ -2020,7 +2088,7 @@ export function createColdSupervisor(options = {}) {
                 return;
             }
             const opencodeKey = `${activeId}|${state.leaseId}|${state.epoch}`;
-            if (cfgOk && state.opencodeLeaseKey !== opencodeKey && now() - (state.opencodeLeaseAttemptAt || 0) >= 15000) {
+            if (opencodeEnabled && cfgOk && state.opencodeLeaseKey !== opencodeKey && now() - (state.opencodeLeaseAttemptAt || 0) >= 15000) {
                 state.opencodeLeaseAttemptAt = now();
                 try {
                     await installOpencodeUnitOnNode(activeId);
@@ -2106,11 +2174,32 @@ export function createColdSupervisor(options = {}) {
     };
 }
 
+function parseCliOptions(argv) {
+    const opts = { action: '', target: '', appConfigPath: '', profileId: '', dataDir: '', remoteDir: '' };
+    const rest = [];
+    for (let i = 0; i < argv.length; i++) {
+        const a = argv[i];
+        if (a === '--config' && argv[i + 1]) opts.appConfigPath = argv[++i];
+        else if (a === '--profile' && argv[i + 1]) opts.profileId = argv[++i];
+        else if (a === '--data-dir' && argv[i + 1]) opts.dataDir = argv[++i];
+        else if (a === '--remote-dir' && argv[i + 1]) opts.remoteDir = argv[++i];
+        else rest.push(a);
+    }
+    opts.action = rest[0] || '';
+    opts.target = rest[1] || '';
+    return opts;
+}
+
 async function main() {
-    const action = process.argv[2];
-    const target = process.argv[3];
+    const cli = parseCliOptions(process.argv.slice(2));
+    const action = cli.action;
+    const target = cli.target;
     const supervisor = createColdSupervisor({
         logger: (...args) => console.log(...args),
+        appConfigPath: cli.appConfigPath || undefined,
+        profileId: cli.profileId || undefined,
+        dataDir: cli.dataDir || undefined,
+        remoteDir: cli.remoteDir || undefined,
     });
     if (action === 'rotate' && target) {
         console.log(`[supervisor] Melakukan rotasi ke node ${target}...`);

@@ -1,0 +1,11 @@
+{
+  "name": "contoh-webhook-api",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Contoh proyek non-WhatsApp untuk profil generic rotasi_vps (stdlib saja)",
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs"
+  }
+}

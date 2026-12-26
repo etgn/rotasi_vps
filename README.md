@@ -1,6 +1,6 @@
 # Rotasi VPS & Supervisor Instabox (`etgn/rotasi_vps`)
 
-Sistem rotasi dan supervisor otomatis berarsitektur **cold-standby** untuk mengelola pool **4 VPS/VM Instabox** yang menjalankan Bot WhatsApp (Baileys) dan peladen OpenCode, dirancang khusus untuk menghadapi pembatasan durasi run (Free Plan / rotasi rutin) serta menjaga ketersediaan layanan 24/7 tanpa kehilangan state percakapan atau riwayat basis data.
+Sistem rotasi dan supervisor otomatis berarsitektur **cold-standby** untuk mengelola pool **4 VPS/VM Instabox** yang menjalankan layanan apa pun secara bergantian tanpa kehilangan state. Sistem ini **universal**: mendukung **Bot WhatsApp (Baileys) + OpenCode** sebagai profil bawaan (`whatsapp-bot`) dan proyek non-WhatsApp seperti bot Telegram, webhook/API, worker, atau scraper lewat profil `generic`.
 
 ---
 
@@ -9,10 +9,12 @@ Sistem rotasi dan supervisor otomatis berarsitektur **cold-standby** untuk menge
 Untuk menjalankan sistem ini secara optimal dan andal, Anda membutuhkan **5 unit mesin** (1 VPS Kontrol Utama + 4 VM Pekerja Instabox):
 
 1. **1 Unit VPS Kontrol (vps-bot)** — *Control Plane & Hub*
-   - **Fungsi**: Menjalankan supervisor cold-standby (`cold_supervisor.js`), basis data utama PostgreSQL 18 lokal, server realtime status (`sv_realtime.js`), Cloudflare Tunnel (`sv_tunnel.js`), serta penyimpanan vault terenkripsi AES-256-GCM. Tidak menjalankan bot WhatsApp secara langsung.
+   - **Fungsi**: Menjalankan supervisor cold-standby (`cold_supervisor.js`), basis data utama PostgreSQL 18 lokal, server realtime status (`sv_realtime.js`), Cloudflare Tunnel (`sv_tunnel.js`), serta penyimpanan vault terenkripsi AES-256-GCM. Tidak menjalankan aplikasi proyek secara langsung.
    - **Rekomendasi Spesifikasi**: Minimal 1 vCPU, 1 GB RAM, 15–20 GB Disk (Alpine Linux 3.24+ atau Debian 12/13 dengan OpenRC/systemd).
 2. **4 Unit VM Pekerja Instabox (vps-insta, vps-insta-2, vps-insta-3, vps-insta-4)** — *Worker Pool*
-   - **Fungsi**: Bergantian (cold-standby rotasi) menjadi node aktif yang menjalankan bot WhatsApp (`index.js`), worker video Python (`yt-dlp`, `ffmpeg`), serta peladen OpenCode (`opencode serve`).
+   - **Fungsi**: Bergantian (cold-standby rotasi) menjadi node aktif yang menjalankan layanan proyek:
+     - profil `whatsapp-bot`: bot WhatsApp (`index.js`), worker video Python (`yt-dlp`, `ffmpeg`), serta peladen OpenCode (`opencode serve`);
+     - profil `generic`: aplikasi proyek apa pun lewat `app_runner.mjs` (mis. `python3 bot.py` atau `node server.mjs`) di `sv-app.service`.
    - **Rekomendasi Spesifikasi**: VM Instabox Free/Paid (minimal 2–4 vCPU, 4–8 GB RAM, 20 GB Disk SSD, Debian 13 Trixie, user `user` dengan sudo NOPASSWD).
 
 ---
@@ -22,13 +24,17 @@ Untuk menjalankan sistem ini secara optimal dan andal, Anda membutuhkan **5 unit
 1. **Cold-Standby Pool & Rotasi Berkala**:
    - Hanya **1 node pekerja yang aktif** (pemegang lease) pada satu waktu. Tiga node lainnya dalam keadaan *stopped/paused* (hemat sumber daya & mematuhi batasan Free Plan).
    - Rotasi otomatis dilakukan setiap **5,5 jam** (di bawah batas 6 jam/480 menit), atau lebih cepat jika node aktif mengalami cooldown/offline.
-2. **Vault Terenkripsi (AES-256-GCM)**:
-   - Setiap ~30 detik (atau saat failover/rotasi), state konsisten (`auth_info_baileys/creds.json`, `.env`, file state JSON) dipack dan disimpan ke vault terenkripsi di `vps-bot`. Kunci vault (`vault.key`) bersifat lokal dan **tidak pernah dikirim** ke Instabox.
-3. **Tunnel PostgreSQL Aman**:
-   - Basis data terpusat di PostgreSQL 18 `vps-bot`. Node Instabox yang sedang aktif membuka tunnel SSH lokal (`127.0.0.1:15432 → 127.0.0.1:5432`) secara otomatis via `pg_tunnel.js`.
-4. **Lease Guard & Self-Fencing**:
-   - Bot di node pekerja terus mengirim heartbeat lewat HTTPS tunnel. Jika lease dicabut, supervisor berpindah, atau koneksi terputus melebihi grace period (45 detik), bot akan melakukan self-fence (keluar otomatis) untuk mencegah duplikasi sesi WhatsApp.
-5. **Dashboard Real-Time & Kartu `.sv`**:
+2. **Dua Profil Aplikasi (satu inti supervisor)**:
+   - `whatsapp-bot` (bawaan): layanan primer `bot-wa`, 35 file runtime bot, PostgreSQL + auth Baileys, worker Python, dan sidecar `opencode-web`.
+   - `generic`: layanan primer `sv-app`, harness universal (`app_runner.mjs`, `lease_guard.mjs`, `state_snapshot.mjs`, `app_profile.mjs`, `snapshot_transfer.mjs`), source proyek disinkronkan dari `runtime.sourceDir`, dan heartbeat kesiapan aplikasi via `run.healthUrl` (opsional).
+   - Profil dan seluruh asumsi proyek dibaca dari `app_config.json` + `app_profile.mjs` (tanpa secret di config).
+3. **Vault Terenkripsi (AES-256-GCM)**:
+   - Setiap ~30 detik (atau saat failover/rotasi), state konsisten (`.env`, file state sesuai `state.files`, auth sesuai profil, direktori tambahan) dipack dan disimpan ke vault terenkripsi di `vps-bot`. Kunci vault (`vault.key`) bersifat lokal dan **tidak pernah dikirim** ke Instabox.
+4. **Tunnel PostgreSQL Aman**:
+   - Basis data terpusat di PostgreSQL 18 `vps-bot`. Node Instabox yang sedang aktif membuka tunnel SSH lokal (`127.0.0.1:15432 → 127.0.0.1:5432`) secara otomatis via `pg_tunnel.js` bila profil memakai PostgreSQL.
+5. **Lease Guard & Self-Fencing**:
+   - Aplikasi di node pekerja berjalan di bawah `app_runner.mjs` / `lease_guard.mjs` dan terus mengirim heartbeat lewat HTTPS tunnel. Jika lease dicabut, supervisor berpindah, atau koneksi terputus melebihi grace period (45 detik), aplikasi dihentikan otomatis (*self-fence*) untuk mencegah dua instance aktif bersamaan.
+6. **Dashboard Real-Time & Kartu `.sv`**:
    - Owner dapat memantau status semua VPS secara real-time via perintah `.sv` di WhatsApp (mengirim Rich Response HTML / kartu interaktif) atau melalui web dashboard yang dilindungi password owner (`/login`, `/dashboard`).
 
 ---
@@ -38,11 +44,17 @@ Untuk menjalankan sistem ini secara optimal dan andal, Anda membutuhkan **5 unit
 ```text
 .
 ├── cold_supervisor.js       # Inti supervisor cold-standby & rotasi (di vps-bot)
+├── app_profile.mjs          # Sumber tunggal profil whatsapp-bot/generic + validasi app_config.json
+├── app_runner.mjs           # Runner universal proses aplikasi di node (lease, heartbeat, health check)
+├── lease_guard.mjs          # Heartbeat + self-fencing generik (dipakai app_runner.mjs & bot WA)
+├── lease_guard.js           # Shim kompatibilitas ESM untuk bot WhatsApp lama
+├── state_snapshot.mjs       # Alat pack/extract/info snapshot state universal (WA & generic)
+├── snapshot_transfer.mjs    # Transfer snapshot terenkripsi lewat tunnel HTTPS
 ├── sv_instabox_api.js       # Klien REST API Instabox (start, stop, status, machine ID dinamis)
 ├── sv_vault.js              # Manajemen vault snapshot terenkripsi AES-256-GCM
 ├── sv_vault_cli.js          # CLI manual untuk seeding dan verifikasi vault
 ├── sv_tunnel.js             # Manajer Cloudflare Quick Tunnel untuk dashboard .sv
-├── sv_realtime.js           # Server realtime metrik, WebSocket, & autentikasi dashboard
+├── sv_realtime.js           # Server realtime metrik, WebSocket, heartbeat generik, & dashboard
 ├── sv_dashboard.html        # Antarmuka web dashboard interaktif
 ├── sv_agent.js              # Agent pengumpul metrik read-only
 ├── sv_collector.js          # Kolektor metrik sistem (/proc, systemctl, disk)
@@ -54,41 +66,36 @@ Untuk menjalankan sistem ini secara optimal dan andal, Anda membutuhkan **5 unit
 ├── face_memory.js           # Fitur memori pengenalan wajah (face description & compare)
 ├── vps_status.js            # Generator kartu rich response HTML untuk perintah .sv
 ├── insta_pool.js            # Manajemen status pool Instabox & sinkronisasi hub
-├── lease_guard.js           # Penjaga lease & self-fencing bot di node worker
-├── pg_db.js                 # Wrapper PostgreSQL async kompatibel SQLite + tunnel wait
+├── pg_db.js                 # Wrapper PostgreSQL async + tunnel wait
 ├── pg_tunnel.js             # Manajer SSH local-forward port 15432 ke vps-bot
-├── state_snapshot.mjs       # Alat pack & extract snapshot state bot (PostgreSQL + Auth)
-├── snapshot_transfer.mjs    # Transfer snapshot terenkripsi lewat tunnel HTTPS
 ├── opencode-web.service     # Unit systemd peladen OpenCode V2
 ├── package.json             # Dependensi Node.js (baileys, better-sqlite3, ws, pino, dll)
 ├── package-lock.json        # Lockfile dependensi
 ├── src/
 │   ├── rich.js              # Helper pengiriman Rich Response WhatsApp
 │   └── pg/                  # Driver PostgreSQL native murni JavaScript (16 file)
-├── worker/
-│   ├── sodl.py              # Worker Python pengunduh media via yt-dlp
-│   ├── autoclip.py          # Worker Python pemotong video otomatis (TikTok/Reels)
-│   ├── stylemimic.py        # Worker Python tiru gaya video
-│   └── requirements.txt     # Dependensi Python (yt-dlp, curl_cffi, requests, websockets)
-├── keepalive/
-│   ├── insta_keepalive.py   # Skrip Python pemelihara pool Instabox
-│   └── insta_keepalive.sh   # Skrip shell cadangan keepalive
+├── worker/                  # Worker Python profil WhatsApp (sodl.py, autoclip.py, stylemimic.py)
+├── keepalive/               # Skrip pemelihara pool Instabox
+├── examples/
+│   ├── telegram-bot/        # Contoh proyek non-WA: bot Telegram long-polling (Python)
+│   └── webhook-api/         # Contoh proyek non-WA: webhook/API Node + healthUrl
 ├── services/
-│   ├── openrc/              # Unit layanan OpenRC untuk Alpine vps-bot (5 layanan)
-│   └── systemd/             # Unit layanan systemd untuk Debian Instabox (3 layanan)
+│   ├── openrc/              # Unit OpenRC vps-bot (5 layanan)
+│   └── systemd/             # Unit systemd Instabox (bot-wa, opencode-web, sv-agent, sv-app)
 ├── scripts/
 │   ├── install-vps-bot.sh   # Installer otomatis vps-bot (Alpine + PostgreSQL 18)
-│   ├── install-node.sh      # Installer otomatis node Instabox (Debian 13)
+│   ├── install-node.sh      # Installer otomatis node Instabox (Debian 13, WA/generic)
 │   ├── pair-whatsapp.mjs    # Skrip pairing WhatsApp standalone (menghasilkan creds.json)
-│   ├── seed-vault.sh        # Skrip pembungkus snapshot awal ke vault terenkripsi
-│   ├── set-ssh-users.sh     # Skrip pengatur user SSH `ibssh_*` untuk 4 node
+│   ├── seed-vault.sh        # Pembungkus snapshot awal ke vault (WA/generic, --config)
+│   ├── set-ssh-users.sh     # Pengatur user SSH `ibssh_*` untuk 4 node
 │   └── instabox-machines.mjs# Helper pencari Machine ID Instabox via API key
-└── templates/               # Berkas templat konfigurasi (.env, keys, machine IDs, SSH)
+├── templates/               # Template .env, keys, SSH, dan app_config.generic.example
+└── docs/                    # Dokumentasi arsitektur, operasional, keamanan
 ```
 
 ---
 
-## 🚀 Cara Instalasi & Penggunaan
+## 🚀 Cara Instalasi & Penggunaan (Profil Bot WhatsApp — Bawaan)
 
 ### Langkah 1: Instalasi VPS Kontrol (`vps-bot`)
 Jalankan perintah berikut di **VPS Kontrol** (Alpine Linux + OpenRC, sebagai `root`):
@@ -96,9 +103,9 @@ Jalankan perintah berikut di **VPS Kontrol** (Alpine Linux + OpenRC, sebagai `ro
 ```bash
 curl -fsSL https://raw.githubusercontent.com/etgn/rotasi_vps/main/scripts/install-vps-bot.sh | sudo bash
 ```
-*Atau dengan opsi khusus (misal port SSH custom):*
+*Dengan opsi khusus (misal port SSH custom atau menyertakan `app_config.json` profil universal):*
 ```bash
-sudo bash scripts/install-vps-bot.sh --vps-bot-port 22
+sudo bash scripts/install-vps-bot.sh --vps-bot-port 22 --app-config /path/app_config.json
 ```
 Installer akan memasang Node.js, PostgreSQL 18, cloudflared, unit layanan OpenRC, serta mencetak public key untuk node pekerja.
 
@@ -154,20 +161,89 @@ Jalankan perintah berikut di **masing-masing dari 4 VM Instabox** (Debian 13, se
 ```bash
 curl -fsSL https://raw.githubusercontent.com/etgn/rotasi_vps/main/scripts/install-node.sh | bash -s -- --vps-bot-pubkey "ssh-ed25519 AAAA... (public key dari vps-bot)"
 ```
-*(Public key vps-bot tercetak di akhir instalasi `install-vps-bot.sh`).*
+*(Public key vps-bot tercetak di akhir instalasi `install-vps-bot.sh`. Tanpa opsi profil, installer memasang runtime bot WhatsApp.)*
+
+---
+
+## 🧩 Mode Universal untuk Proyek Non-WhatsApp (Profil `generic`)
+
+Semua asumsi proyek diatur oleh `app_profile.mjs` + `app_config.json`. Ada dua profil bawaan:
+
+| Aspek | `whatsapp-bot` (default) | `generic` |
+|---|---|---|
+| Layanan primer | `bot-wa.service` | `sv-app.service` |
+| Kode aplikasi | Runtime bot WA (35 file) | Harness + source proyek dari `runtime.sourceDir` |
+| State snapshot | `.env`, `auth_info_baileys/creds.json`, `insta_state`, `workspace`, file JSON | Sesuai `state.files` / `requiredFiles` / `extraDirs` proyek |
+| PostgreSQL | Wajib, 11 tabel | Opsional (`postgres.required` / `tables`) |
+| Sidecar OpenCode | Ya (`opencode-web.service`) | Tidak |
+| Heartbeat siap | `waConnected === true` | `appConnected === true` (proses hidup / `run.healthUrl` ok) |
+
+### Cara memilih profil & konfigurasi
+
+- Profil dibaca dari `app_profile.mjs` saat supervisor/runner dijalankan. ID profil di luar `whatsapp-bot`/`generic` ditolak.
+- Urutan pencarian file konfigurasi:
+  1. `--config FILE` (supervisor/`app_runner`) atau env `SV_APP_CONFIG`;
+  2. `<dataDir>/app_config.json` (di vps-bot: `/root/bot_wa/sv_runtime/app_config.json`);
+  3. `<dir>/app_config.json` (di node: direktori aplikasi, mis. `/data/home/app/app_config.json`).
+- Env `SV_APP_PROFILE=generic` dapat memaksa pemilihan profil (mis. tanpa file config). Jika tidak ada config dan env, profil default `whatsapp-bot` dipakai.
+- Contoh lengkap: [`templates/app_config.generic.example`](templates/app_config.generic.example), [`examples/telegram-bot/app_config.json`](examples/telegram-bot/app_config.json), [`examples/webhook-api/app_config.json`](examples/webhook-api/app_config.json).
+
+### Field penting `app_config.json`
+
+- `profile`: `whatsapp-bot` atau `generic`.
+- `primaryService`: nama systemd unit layanan primer (default `bot-wa` / `sv-app`).
+- `requireConnected`: bila `true`, heartbeat harus melaporkan aplikasi siap sebelum rotasi dianggap sukses.
+- `state`: `files`, `requiredFiles`, `authDir`, `requireAuthCreds`, `extraDirs` (`{"nama":"/path/absolut/di-node"}`), `dashboardUsers`, `allowNoVault`, `allowEmpty`, `prePackCommand`, `postExtractCommand`.
+- `runtime`: `mode` (`list`/`auto`), `files`, `requiredFiles`, `entry`, `docFiles`, `sourceDir` (sumber proyek di vps-bot; untuk `generic` default relatif `app` → `/root/bot_wa/app`, contoh memakai `/root/bot_wa_app`).
+- `checks`: `deps` (paket npm proyek), `toolChecks` (`{"nama":{"type":"command","command":"python3","args":["--version"]}}`), `requiredTools`.
+- `run`: `command` (string shell atau array argv, mis. `["python3","bot.py"]`), `cwd`, `env`, `healthUrl`, `healthIntervalMs`, `gracefulStopMs`, `loadDotEnv` (memuat `.env` ke env proses).
+- `node`: `dir` (direktori aplikasi di node, default `/data/home/app`) dan `tmpDir` (default `/data/tmp`).
+- `sidecar.opencode`: `true` hanya untuk profil WhatsApp.
+
+> **Jangan pernah menaruh password, token, API key, atau secret lain di `app_config.json`.**
+> Semua secret proyek disimpan di `.env` (masuk snapshot vault terenkripsi) atau env layanan.
+
+### Ringkasan langkah proyek baru (`generic`)
+
+1. **Siapkan proyek di vps-bot**, mis. `/root/bot_wa_app` berisi kode proyek + `app_config.json` (lihat `examples/`). Untuk proyek Node dengan `package.json`, installer node akan menjalankan `npm ci`/`npm install`; dependency sistem lain pasang manual di node atau lewat `checks.requiredTools`.
+2. **Aktifkan profil generic di vps-bot**: salin `app_config.json` ke `/root/bot_wa/sv_runtime/app_config.json` (mode 600) sebelum/ sesudah instalasi vps-bot, atau sertakan `--app-config FILE` saat menjalankan `install-vps-bot.sh`.
+3. **Instal node dengan profil generic** (di tiap VM Instabox):
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/etgn/rotasi_vps/main/scripts/install-node.sh \
+     | bash -s -- --app-profile generic --app-dir /data/home/app \
+         --vps-bot-pubkey "ssh-ed25519 AAAA..."
+   ```
+   Opsi tambahan installer node:
+   - `--app-config FILE` menyalin `app_config.json` proyek ke direktori aplikasi node (mode 600);
+   - `--app-src DIR` menyalin source proyek lokal ke node (tanpa `.env`, `.git`, `node_modules`, `auth_info_baileys`, `staging`, `sv_runtime`); khusus `--app-profile generic`.
+4. **Seed vault awal** (di vps-bot) dari direktori seed berisi state proyek (mis. `.env`, `data.json`):
+   ```bash
+   bash /root/bot_wa/scripts/seed-vault.sh /root/seed_app --config /root/bot_wa/sv_runtime/app_config.json
+   ```
+   Tanpa `--config`, skrip memakai `/root/bot_wa/sv_runtime/app_config.json` lebih dulu, lalu `app_config.json` di direktori seed. Validasi `.env`/auth mengikuti profil.
+5. **Jalankan/restart supervisor di vps-bot** (`rc-service sv-supervisor restart` atau restart layanan bila baru memasang). Supervisor akan:
+   - sinkronisasi `app_config.json` ternormalisasi + file runtime (harness + source proyek dari `runtime.sourceDir`) ke node;
+   - memulihkan snapshot vault terbaru ke node aktif;
+   - menulis `node_config.json` (lease, token, tunnel) dan menyalakan `sv-app.service`;
+   - memantau heartbeat `appConnected`; bila gagal melewati `waDownGraceMs` (default 5 menit), failover otomatis ke node standby.
+
+> Catatan: `runtime.sourceDir` dan daftar file runtime dibangun saat supervisor mulai. Setelah mengubah `runtime.sourceDir`, `primaryService`, atau field profil penting lain di `app_config.json`, **restart `sv-supervisor`** agar perubahan berlaku. Sinkronisasi `app_config.json` ternormalisasi ke node berikutnya berjalan otomatis (sebelum pack/extract dan periodik tiap 60 detik).
+
+Contoh langkah detail tersedia di [`examples/telegram-bot/README.md`](examples/telegram-bot/README.md) dan [`examples/webhook-api/README.md`](examples/webhook-api/README.md).
 
 ---
 
 ## 🔒 Keamanan & Praktik Terbaik
 
-- **Zero Hardcoded Secrets**: Tidak ada password basis data, API key Instabox, token Gemini, maupun private key SSH yang disimpan di dalam repositori kode atau log. Semua file sensitif dibuat secara dinamis di server dengan izin akses ketat (`chmod 600`).
+- **Zero Hardcoded Secrets**: Tidak ada password basis data, API key Instabox, token Gemini, maupun private key SSH yang disimpan di dalam repositori kode, `app_config.json`, atau log. Semua file sensitif dibuat secara dinamis di server dengan izin akses ketat (`chmod 600`).
 - **Enkripsi Vault AES-256-GCM**: Arsip snapshot state disimpan dalam bentuk terenkripsi menggunakan kunci rahasia lokal (`vault.key`) di `vps-bot`.
-- **Self-Fencing**: Mekanisme lease guard memastikan tidak ada dua bot WhatsApp yang aktif bersamaan di pool yang sama, mencegah banned akibat *multi-login*.
+- **Self-Fencing**: Mekanisme lease guard memastikan tidak ada dua instance aplikasi yang aktif bersamaan di pool yang sama, mencegah duplikasi sesi (mis. multi-login WhatsApp).
+- **Snapshot Allow-List**: `state_snapshot.mjs` hanya memasukkan/mengekstrak path yang diizinkan profil, menolak path traversal, symlink/hardlink, dan entri asing di arsip.
 
 ---
 
 ## 📚 Dokumentasi Lanjutan
-- [Arsitetur Sistem](docs/ARSITEKTUR.md)
+- [Arsitektur Sistem & Skema Profil](docs/ARSITEKTUR.md)
 - [Panduan Operasional & Troubleshooting](docs/OPERASIONAL.md)
 - [Kebijakan Keamanan](docs/KEAMANAN.md)
 

@@ -10,7 +10,11 @@ import path from 'path';
 import crypto from 'crypto';
 
 export const API_BASE = 'https://api.instabox.sh';
-export const NODE_IDS = ['vps-insta', 'vps-insta-2', 'vps-insta-3', 'vps-insta-4'];
+const DEFAULT_NODE_IDS = ['vps-insta', 'vps-insta-2', 'vps-insta-3', 'vps-insta-4'];
+export const NODE_IDS = (() => {
+    const raw = String(process.env.SV_IP_NODE_IDS || process.env.SV_NODE_IDS || '').split(',').map((v) => v.trim()).filter(Boolean);
+    return [...new Set(raw.length ? raw : DEFAULT_NODE_IDS)];
+})();
 
 function parseMachineIds(raw) {
     const out = {};

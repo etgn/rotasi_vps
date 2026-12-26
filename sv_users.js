@@ -17,8 +17,8 @@ export function normalizeOwnerNumber(value) {
 }
 
 export function createUsersProvider({
-    authDir = '/root/bot_wa/auth_info_baileys',
-    cachePath = '/root/bot_wa/sv_runtime/dashboard_users.json',
+    authDir = process.env.SV_AUTH_DIR || '/root/bot_wa/auth_info_baileys',
+    cachePath = path.join(process.env.SV_DATA_DIR || '/root/bot_wa/sv_runtime', 'dashboard_users.json'),
     ownerNumbers = ['6283853162123'],
     ttlMs = 5000,
 } = {}) {

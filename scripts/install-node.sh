@@ -5,12 +5,12 @@
 #
 # Yang dipasang:
 #   - paket: ffmpeg, python3 + venv/pip, nodejs >= 20 + npm, openssh-client, dll.
-#   - /data/home/bot_wa        : 32 file runtime bot (kode, package.json/lock, systemd unit)
-#   - /data/home/venv          : venv Python + yt-dlp, curl_cffi, requests, websockets
-#   - /data/workspace/videoworker : sodl.py, autoclip.py, stylemimic.py
+#   - profil whatsapp-bot (default): /data/home/bot_wa (runtime bot), /data/home/venv,
+#     /data/workspace/videoworker, systemd bot-wa + opencode-web (disabled, dikendalikan supervisor)
+#   - profil generic: /data/home/app (harness universal: app_runner, lease_guard, state_snapshot,
+#     snapshot_transfer, app_profile + src/pg), systemd sv-app + sv-agent
 #   - /data/home/sv_agent      : sv_agent.js, sv_collector.js (+ package.json type module)
-#   - systemd: bot-wa.service, opencode-web.service, sv-agent.service
-#     (sv-agent di-enable; bot-wa & opencode-web TIDAK di-enable — dikendalikan supervisor)
+#   - systemd: sv-agent (enabled); layanan aplikasi (disabled, dikendalikan supervisor)
 #
 # Pemakaian cepat (di tiap VM Instabox, sebagai user "user"):
 #   curl -fsSL https://raw.githubusercontent.com/etgn/rotasi_vps/main/scripts/install-node.sh | bash
@@ -21,10 +21,15 @@
 # Opsi:
 #   --vps-bot-pubkey KEY   public key vps-bot untuk node ini (ditambahkan ke /data/home/.ssh/authorized_keys)
 #   --node-user USER       default: user
+#   --app-profile NAME     whatsapp-bot (default) | generic (Node/Python/Go/webhook/bot lain)
+#   --app-dir DIR          direktori aplikasi di node (default: WA /data/home/bot_wa, generic /data/home/app)
+#   --app-config FILE      salin file JSON app_config.json (tanpa secret!) ke direktori aplikasi
+#   --app-src DIR          (generic) salin source proyek lokal (tanpa .env/node_modules/.git) ke direktori aplikasi
 #   --skip-packages        lewati apt-get
 #   --skip-start           jangan start/restart sv-agent
 #   --help
-# Env: ROTASI_SRC_DIR (checkout lokal), ROTASI_TARBALL_URL, ROTASI_REPO, ROTASI_BRANCH, VPS_BOT_PUBKEY
+# Env: ROTASI_SRC_DIR (checkout lokal), ROTASI_TARBALL_URL, ROTASI_REPO, ROTASI_BRANCH, VPS_BOT_PUBKEY,
+#      APP_PROFILE, APP_DIR, APP_CONFIG_FILE, APP_SRC_DIR
 
 set -euo pipefail
 
@@ -38,6 +43,10 @@ WORKER_DIR="/data/workspace/videoworker"
 VENV_DIR="${NODE_HOME}/venv"
 SV_AGENT_DIR="${NODE_HOME}/sv_agent"
 VPS_BOT_PUBKEY="${VPS_BOT_PUBKEY:-}"
+APP_PROFILE="${APP_PROFILE:-whatsapp-bot}"
+APP_DIR="${APP_DIR:-}"
+APP_CONFIG_FILE="${APP_CONFIG_FILE:-}"
+APP_SRC_DIR="${APP_SRC_DIR:-}"
 SKIP_PACKAGES=0
 SKIP_START=0
 TMP_SRC=""
@@ -57,6 +66,10 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --vps-bot-pubkey) VPS_BOT_PUBKEY="${2:-}"; shift 2 ;;
         --node-user)      NODE_USER="${2:-}"; shift 2 ;;
+        --app-profile)    APP_PROFILE="${2:-}"; shift 2 ;;
+        --app-dir)        APP_DIR="${2:-}"; shift 2 ;;
+        --app-config)     APP_CONFIG_FILE="${2:-}"; shift 2 ;;
+        --app-src)        APP_SRC_DIR="${2:-}"; shift 2 ;;
         --skip-packages)  SKIP_PACKAGES=1; shift ;;
         --skip-start)     SKIP_START=1; shift ;;
         -h|--help)        usage; exit 0 ;;
@@ -75,6 +88,26 @@ else
     SUDO_AS_USER=(sudo -n -u "$NODE_USER")
 fi
 id "$NODE_USER" >/dev/null 2>&1 || die "user '$NODE_USER' tidak ditemukan (gunakan --node-user)"
+case "$APP_PROFILE" in
+    whatsapp-bot|generic) ;;
+    *) die "--app-profile harus whatsapp-bot atau generic (diberikan: $APP_PROFILE)" ;;
+esac
+if [ "$APP_PROFILE" = "generic" ]; then
+    TARGET_DIR="${APP_DIR:-${NODE_HOME}/app}"
+else
+    TARGET_DIR="${APP_DIR:-$BOT_DIR}"
+fi
+case "$TARGET_DIR" in
+    /*) ;;
+    *) die "--app-dir harus path absolut: $TARGET_DIR" ;;
+esac
+case "$TARGET_DIR" in
+    *[!A-Za-z0-9._/@+-]*) die "--app-dir memuat karakter tidak didukung (hanya A-Za-z0-9._/@+-): $TARGET_DIR" ;;
+esac
+if [ -n "$APP_CONFIG_FILE" ] && [ ! -f "$APP_CONFIG_FILE" ]; then die "--app-config tidak ditemukan: $APP_CONFIG_FILE"; fi
+if [ "$APP_PROFILE" = "whatsapp-bot" ] && [ -n "$APP_SRC_DIR" ]; then
+    die "--app-src hanya untuk --app-profile generic"
+fi
 NODE_GROUP="$(id -gn "$NODE_USER")"
 NODE_UID="$(id -u "$NODE_USER")"
 
@@ -152,16 +185,47 @@ RUN_PATH="$(dirname "$NODE_BIN"):/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/b
 
 # ----- 4. Direktori dasar -----
 log "menyiapkan direktori data ..."
-$SUDO mkdir -p "$BOT_DIR/src/pg" "$NODE_HOME/sv_agent" "$NODE_HOME/insta_state" "$WORKER_DIR" "$VENV_DIR" /data/tmp
+$SUDO mkdir -p "$BOT_DIR/src/pg" "$NODE_HOME/sv_agent" "$NODE_HOME/insta_state" "$WORKER_DIR" "$VENV_DIR" /data/tmp "$TARGET_DIR"
 $SUDO chown "$NODE_USER:$NODE_GROUP" "$NODE_HOME" /data/workspace
-$SUDO chown -R "$NODE_USER:$NODE_GROUP" "$BOT_DIR" "$NODE_HOME/sv_agent" "$NODE_HOME/insta_state" "$WORKER_DIR" "$VENV_DIR"
+$SUDO chown -R "$NODE_USER:$NODE_GROUP" "$BOT_DIR" "$TARGET_DIR" "$NODE_HOME/sv_agent" "$NODE_HOME/insta_state" "$WORKER_DIR" "$VENV_DIR"
 $SUDO chmod 700 "$NODE_HOME" "$NODE_HOME/insta_state" "$NODE_HOME/sv_agent" "$VENV_DIR" /data/workspace "$WORKER_DIR"
 $SUDO chmod 1777 /data/tmp
 $SUDO chown root:root /data/tmp
 
-# ----- 5. Salin 32 file runtime bot (tanpa .env / auth / node_config) -----
-log "menyalin runtime bot ke ${BOT_DIR} ..."
+# ----- 5. Salin file runtime (tanpa .env / auth / node_config) -----
+if [ "$APP_PROFILE" = "generic" ]; then
+    log "menyalin harness universal ke ${TARGET_DIR} ..."
+    HARNESS_FILES="
+app_profile.mjs
+app_runner.mjs
+lease_guard.mjs
+state_snapshot.mjs
+snapshot_transfer.mjs
+pg_db.js
+pg_tunnel.js
+"
+    for rel in $HARNESS_FILES; do
+        [ -f "$SRC_DIR/$rel" ] || die "file repo hilang: $rel"
+        $SUDO mkdir -p "$(dirname "${TARGET_DIR}/${rel}")"
+        $SUDO cp -f "$SRC_DIR/$rel" "${TARGET_DIR}/${rel}"
+        $SUDO chown "$NODE_USER:$NODE_GROUP" "${TARGET_DIR}/${rel}"
+        $SUDO chmod 600 "${TARGET_DIR}/${rel}"
+    done
+    for f in build cf connection diagnostics errors index large pool protocol query result socket startup subscribe types; do
+        [ -f "$SRC_DIR/src/pg/${f}.js" ] || die "file repo hilang: src/pg/${f}.js"
+        $SUDO mkdir -p "${TARGET_DIR}/src/pg"
+        $SUDO cp -f "$SRC_DIR/src/pg/${f}.js" "${TARGET_DIR}/src/pg/${f}.js"
+        $SUDO chown "$NODE_USER:$NODE_GROUP" "${TARGET_DIR}/src/pg/${f}.js"
+        $SUDO chmod 600 "${TARGET_DIR}/src/pg/${f}.js"
+    done
+    $SUDO chown "$NODE_USER:$NODE_GROUP" "$TARGET_DIR" "${TARGET_DIR}/src" "${TARGET_DIR}/src/pg" 2>/dev/null || true
+    $SUDO chmod 775 "$TARGET_DIR"
+else
+log "menyalin runtime bot ke ${TARGET_DIR} ..."
 RUNTIME_FILES="
+app_profile.mjs
+app_runner.mjs
+lease_guard.mjs
 state_snapshot.mjs
 snapshot_transfer.mjs
 index.js
@@ -196,27 +260,66 @@ opencode-web.service
 "
 for rel in $RUNTIME_FILES; do
     [ -f "$SRC_DIR/$rel" ] || die "file repo hilang: $rel"
-    $SUDO mkdir -p "$(dirname "${BOT_DIR}/${rel}")"
-    $SUDO cp -f "$SRC_DIR/$rel" "${BOT_DIR}/${rel}"
-    $SUDO chown "$NODE_USER:$NODE_GROUP" "${BOT_DIR}/${rel}"
-    $SUDO chmod 600 "${BOT_DIR}/${rel}"
+    $SUDO mkdir -p "$(dirname "${TARGET_DIR}/${rel}")"
+    $SUDO cp -f "$SRC_DIR/$rel" "${TARGET_DIR}/${rel}"
+    $SUDO chown "$NODE_USER:$NODE_GROUP" "${TARGET_DIR}/${rel}"
+    $SUDO chmod 600 "${TARGET_DIR}/${rel}"
 done
-$SUDO cp -f "$SRC_DIR/package-lock.json" "${BOT_DIR}/package-lock.json"
-$SUDO chown "$NODE_USER:$NODE_GROUP" "${BOT_DIR}/package-lock.json"
-$SUDO chmod 600 "${BOT_DIR}/package-lock.json"
-$SUDO chown "$NODE_USER:$NODE_GROUP" "$BOT_DIR" "${BOT_DIR}/src" "${BOT_DIR}/src/pg"
-$SUDO chmod 755 "$BOT_DIR" "${BOT_DIR}/src" "${BOT_DIR}/src/pg"
+$SUDO cp -f "$SRC_DIR/package-lock.json" "${TARGET_DIR}/package-lock.json"
+$SUDO chown "$NODE_USER:$NODE_GROUP" "${TARGET_DIR}/package-lock.json"
+$SUDO chmod 600 "${TARGET_DIR}/package-lock.json"
+$SUDO chown "$NODE_USER:$NODE_GROUP" "$TARGET_DIR" "${TARGET_DIR}/src" "${TARGET_DIR}/src/pg"
+$SUDO chmod 755 "$TARGET_DIR" "${TARGET_DIR}/src" "${TARGET_DIR}/src/pg"
 # Pastikan direktori bisa ditulis user (supervisor menulis node_config.json lewat SSH user).
-$SUDO chmod 775 "$BOT_DIR"
+$SUDO chmod 775 "$TARGET_DIR"
+fi
 
-# ----- 6. npm ci -----
-log "npm ci (butuh jaringan) ..."
-run_user bash -c 'cd "$1" && npm ci --omit=dev --no-audit --no-fund' _ "$BOT_DIR" >/dev/null || die "npm ci gagal di ${BOT_DIR}"
-for mod in better-sqlite3 @whiskeysockets/baileys sharp dotenv ws; do
-    [ -d "${BOT_DIR}/node_modules/${mod}" ] || die "node_modules/${mod} tidak terpasang"
-done
+# ----- 5b. Source proyek & app_config (mode universal/generic) -----
+if [ "$APP_PROFILE" = "generic" ] && [ -n "$APP_SRC_DIR" ]; then
+    [ -d "$APP_SRC_DIR" ] || die "--app-src bukan direktori: $APP_SRC_DIR"
+    log "menyalin source proyek dari ${APP_SRC_DIR} ke ${TARGET_DIR} ..."
+    tmp_tar="$(mktemp)"
+    tar -C "$APP_SRC_DIR" -cf "$tmp_tar" \
+        --exclude='./.git' --exclude='./node_modules' --exclude='./.venv' --exclude='./venv' \
+        --exclude='./__pycache__' --exclude='./.env' --exclude='./app_config.json' \
+        --exclude='./node_config.json' --exclude='./staging' --exclude='./sv_runtime' \
+        --exclude='./auth_info_baileys' --exclude='./.sv' --exclude='./.ssh' \
+        --exclude='./*.log' --exclude='./*.db' --exclude='./*.sqlite*' . || { rm -f "$tmp_tar"; die "gagal mengarsipkan --app-src"; }
+    $SUDO tar -C "$TARGET_DIR" -xf "$tmp_tar" || { rm -f "$tmp_tar"; die "gagal mengekstrak --app-src"; }
+    rm -f "$tmp_tar"
+    $SUDO chown -R "$NODE_USER:$NODE_GROUP" "$TARGET_DIR"
+    $SUDO chmod 775 "$TARGET_DIR"
+    warn "source proyek disalin tanpa .env/app_config.json; pastikan dependency proyek terpasang di node."
+fi
+if [ -n "$APP_CONFIG_FILE" ]; then
+    node -e 'const fs=require("fs");const o=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));if(!o||typeof o!=="object"||Array.isArray(o))throw new Error("harus objek JSON");' "$APP_CONFIG_FILE" || die "format --app-config tidak valid"
+    $SUDO cp -f "$APP_CONFIG_FILE" "${TARGET_DIR}/app_config.json"
+    $SUDO chown "$NODE_USER:$NODE_GROUP" "${TARGET_DIR}/app_config.json"
+    $SUDO chmod 600 "${TARGET_DIR}/app_config.json"
+    log "app_config.json disalin ke ${TARGET_DIR} (pastikan tidak memuat secret; gunakan .env)"
+fi
+if [ "$APP_PROFILE" = "generic" ] && [ -z "$APP_CONFIG_FILE" ]; then
+    warn "profil generic tanpa --app-config: siapkan app_config.json (lihat templates/app_config.generic.example) berisi run.command proyek"
+fi
 
-# ----- 7. Worker Python -----
+# ----- 6. Dependensi npm -----
+if [ "$APP_PROFILE" = "whatsapp-bot" ]; then
+    log "npm ci (butuh jaringan) ..."
+    run_user bash -c 'cd "$1" && npm ci --omit=dev --no-audit --no-fund' _ "$TARGET_DIR" >/dev/null || die "npm ci gagal di ${TARGET_DIR}"
+    for mod in better-sqlite3 @whiskeysockets/baileys sharp dotenv ws; do
+        [ -d "${TARGET_DIR}/node_modules/${mod}" ] || die "node_modules/${mod} tidak terpasang"
+    done
+elif [ -f "${TARGET_DIR}/package.json" ]; then
+    log "memasang dependency Node proyek di ${TARGET_DIR} ..."
+    if [ -f "${TARGET_DIR}/package-lock.json" ]; then
+        run_user bash -c 'cd "$1" && npm ci --omit=dev --no-audit --no-fund' _ "$TARGET_DIR" >/dev/null || die "npm ci proyek gagal di ${TARGET_DIR}"
+    else
+        run_user bash -c 'cd "$1" && npm install --omit=dev --no-audit --no-fund' _ "$TARGET_DIR" >/dev/null || die "npm install proyek gagal di ${TARGET_DIR}"
+    fi
+fi
+
+# ----- 7. Worker Python (khusus profil bot WhatsApp) -----
+if [ "$APP_PROFILE" = "whatsapp-bot" ]; then
 log "menyalin worker tools ke ${WORKER_DIR} ..."
 for f in sodl.py autoclip.py stylemimic.py; do
     $SUDO cp -f "$SRC_DIR/worker/$f" "${WORKER_DIR}/${f}"
@@ -234,6 +337,9 @@ fi
 run_user "${VENV_DIR}/bin/pip" install --no-cache-dir --disable-pip-version-check -q -r "${WORKER_DIR}/requirements.txt" || die "pip install requirements gagal"
 "${VENV_DIR}/bin/python" --version >/dev/null 2>&1 || die "python venv tidak berfungsi"
 "${VENV_DIR}/bin/yt-dlp" --version >/dev/null 2>&1 || die "yt-dlp di venv tidak berfungsi"
+else
+    log "profil generic: worker Python/venv WA dilewati (pasang dependency proyek sendiri bila perlu)"
+fi
 
 # ----- 8. sv_agent -----
 log "menyalin sv_agent ke ${SV_AGENT_DIR} ..."
@@ -284,6 +390,7 @@ install_unit() {
     local tmp
     tmp="$(mktemp)"
     sed -e "s#/usr/local/bin/node#${NODE_BIN}#g" \
+        -e "s#/data/home/bot_wa#${TARGET_DIR}#g" \
         -e "s#^User=user\$#User=${NODE_USER}#" \
         -e "s#^Group=user\$#Group=${NODE_GROUP}#" \
         "$SRC_DIR/services/systemd/${src}" > "$tmp"
@@ -291,14 +398,28 @@ install_unit() {
     rm -f "$tmp"
     $SUDO chmod 644 "/etc/systemd/system/${dst}"
 }
-install_unit bot-wa.service bot-wa.service
-install_unit opencode-web.service opencode-web.service
+if [ "$APP_PROFILE" = "whatsapp-bot" ]; then
+    install_unit bot-wa.service bot-wa.service
+    install_unit opencode-web.service opencode-web.service
+else
+    # sv-app.service: runner universal; WorkingDirectory/ExecStart mengikuti TARGET_DIR.
+    tmp_unit="$(mktemp)"
+    sed -e "s#/usr/local/bin/node#${NODE_BIN}#g" \
+        -e "s#^User=user\$#User=${NODE_USER}#" \
+        -e "s#^Group=user\$#Group=${NODE_GROUP}#" \
+        -e "s#/data/home/app#${TARGET_DIR}#g" \
+        "$SRC_DIR/services/systemd/sv-app.service" > "$tmp_unit"
+    $SUDO cp -f "$tmp_unit" /etc/systemd/system/sv-app.service
+    rm -f "$tmp_unit"
+    $SUDO chmod 644 /etc/systemd/system/sv-app.service
+fi
 install_unit sv-agent.service sv-agent.service
 $SUDO systemctl daemon-reload
 
-# bot-wa & opencode-web dikendalikan supervisor: jangan auto-start saat boot.
-$SUDO systemctl disable bot-wa >/dev/null 2>&1 || true
-$SUDO systemctl disable opencode-web >/dev/null 2>&1 || true
+# Semua layanan aplikasi dikendalikan supervisor: jangan auto-start saat boot.
+for svc_unit in bot-wa opencode-web sv-app; do
+    $SUDO systemctl disable "${svc_unit}" >/dev/null 2>&1 || true
+done
 $SUDO systemctl enable sv-agent >/dev/null 2>&1 || true
 if [ "$SKIP_START" != "1" ]; then
     $SUDO systemctl restart sv-agent || warn "sv-agent gagal start (agent_config.json akan diisi sv-tunnel dari vps-bot)"
@@ -309,14 +430,31 @@ echo
 log "SELESAI. Ringkasan node:"
 echo "  user/group        : ${NODE_USER}:${NODE_GROUP} (home ${NODE_HOME})"
 echo "  node / npm        : ${NODE_BIN} ($("$NODE_BIN" -v)) / ${NPM_BIN}"
+echo "  profil aplikasi   : ${APP_PROFILE}"
+echo "  direktori aplikasi: ${TARGET_DIR}"
 echo "  runtime bot       : ${BOT_DIR}"
-echo "  venv python       : ${VENV_DIR} (yt-dlp $("${VENV_DIR}/bin/yt-dlp" --version 2>/dev/null | head -n1))"
-echo "  worker tools      : ${WORKER_DIR}"
+if [ "$APP_PROFILE" = "whatsapp-bot" ]; then
+    echo "  venv python       : ${VENV_DIR} (yt-dlp $("${VENV_DIR}/bin/yt-dlp" --version 2>/dev/null | head -n1))"
+    echo "  worker tools      : ${WORKER_DIR}"
+fi
 echo "  sv_agent          : ${SV_AGENT_DIR}"
-echo "  systemd           : sv-agent (enabled), bot-wa (disabled, dikendalikan supervisor), opencode-web (disabled)"
+if [ "$APP_PROFILE" = "whatsapp-bot" ]; then
+    echo "  systemd           : sv-agent (enabled), bot-wa/opencode-web (disabled, dikendalikan supervisor)"
+else
+    echo "  systemd           : sv-agent (enabled), sv-app (disabled, dikendalikan supervisor)"
+fi
 echo
+if [ "$APP_PROFILE" = "whatsapp-bot" ]; then
 echo "  Catatan: bot-wa.service TIDAK dijalankan oleh installer ini. Supervisor di vps-bot"
 echo "  yang akan: sinkron runtime + ssh_bundle -> restore snapshot vault -> tulis node_config.json"
 echo "  -> issue lease -> start opencode-web & bot-wa saat node ini menjadi aktif."
 echo "  .env (DATABASE_URL port 15432 + GEMINI_API_KEY) masuk lewat restore snapshot vault,"
 echo "  bukan dibuat di sini. node_config.json dibuat supervisor saat node aktif."
+else
+echo "  Catatan (profil generic): sv-app.service TIDAK dijalankan oleh installer ini."
+echo "  Lengkapi app_config.json proyek di node/vps-bot (run.command, state, healthUrl),"
+echo "  siapkan .env proyek lewat restore snapshot atau seeding vault, lalu supervisor di"
+echo "  vps-bot akan: sinkron runtime proyek -> restore snapshot vault -> tulis node_config.json"
+echo "  -> issue lease -> start sv-app saat node ini menjadi aktif."
+echo "  Source proyek dapat diletakkan di vps-bot (runtime.sourceDir) agar disinkronkan otomatis."
+fi

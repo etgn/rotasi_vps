@@ -27,8 +27,14 @@ const PUBLIC_URL_OVERRIDE = (process.env.SV_PUBLIC_URL || '').trim().replace(/\/
 const OWNER_NUMBERS = (process.env.OWNER_NUMBER || '6283853162123').split(',').map(normalizeOwnerNumber).filter(Boolean);
 if (!OWNER_NUMBERS.includes('6283853162123')) OWNER_NUMBERS.unshift('6283853162123');
 
-const AGENT_IDS = ['vps-bot', 'vps-insta', 'vps-insta-2', 'vps-insta-3', 'vps-insta-4'];
-const INSTA_IDS = AGENT_IDS.filter((id) => id !== 'vps-bot');
+const DEFAULT_AGENT_IDS = ['vps-bot', 'vps-insta', 'vps-insta-2', 'vps-insta-3', 'vps-insta-4'];
+const AGENT_IDS = (() => {
+    const raw = String(process.env.SV_AGENT_IDS || process.env.SV_NODE_IDS || '').split(',').map((v) => v.trim()).filter(Boolean);
+    const list = raw.length ? raw : DEFAULT_AGENT_IDS;
+    return [...new Set(list)];
+})();
+const CONTROL_AGENT_ID = String(process.env.SV_CONTROL_AGENT_ID || 'vps-bot').trim() || 'vps-bot';
+const INSTA_IDS = AGENT_IDS.filter((id) => id !== CONTROL_AGENT_ID);
 const POOL_STATUSES = ['AKTIF', 'STANDBY', 'COOLDOWN', 'OFFLINE'];
 const AGENT_ONLINE_MS = 4500;
 const ACCESS_TTL_SEC = 300; // token akses pendek: 5 menit
@@ -179,7 +185,7 @@ function writeBotHeartbeat(nodeId, entry) {
 // Config agent lokal vps-bot (selalu diperbarui agar port/endpoint sesuai).
 try {
     const localCfg = {
-        agentId: 'vps-bot',
+        agentId: CONTROL_AGENT_ID,
         endpoint: `http://127.0.0.1:${PORT}/internal/agent`,
         tokenFile: AGENT_TOKEN_FILE,
         fastIntervalMs: 1000,
@@ -212,7 +218,11 @@ if (PUBLIC_URL_OVERRIDE && /^https?:\/\//i.test(PUBLIC_URL_OVERRIDE)) {
 let templateHtml = fs.readFileSync(TEMPLATE_FILE, 'utf8');
 let templateMtime = fs.statSync(TEMPLATE_FILE).mtimeMs;
 
-const usersProvider = createUsersProvider({ dbPath: DB_PATH, authDir: AUTH_DIR, ownerNumbers: OWNER_NUMBERS });
+const usersProvider = createUsersProvider({
+    authDir: AUTH_DIR,
+    cachePath: path.join(DATA_DIR, 'dashboard_users.json'),
+    ownerNumbers: OWNER_NUMBERS,
+});
 
 // ---------- State pool Instabox (dibaca dari file state insta_pool.js) ----------
 
@@ -556,7 +566,7 @@ function buildSnapshot(now = Date.now()) {
         const st = agentState[id];
         const online = st.lastSeen > 0 && now - st.lastSeen <= AGENT_ONLINE_MS;
         let poolInfo;
-        if (id === 'vps-bot') {
+        if (id === CONTROL_AGENT_ID) {
             poolInfo = {
                 status: online ? 'AKTIF' : 'OFFLINE',
                 cooldownUntil: 0,
@@ -830,7 +840,7 @@ const LOGIN_CSP = "default-src 'self'; style-src 'unsafe-inline'; script-src 'un
 function isFreshEnough() {
     const now = Date.now();
     const fresh = (id) => agentState[id] && agentState[id].lastSeen > 0 && now - agentState[id].lastSeen <= AGENT_ONLINE_MS;
-    if (!fresh('vps-bot')) return false;
+    if (!fresh(CONTROL_AGENT_ID)) return false;
     const pool = readPoolState();
     if (pool?.activeId && fresh(pool.activeId)) return true;
     return INSTA_IDS.some((id) => fresh(id));
@@ -866,6 +876,8 @@ async function handleInternalCard(req, res) {
     const boot = {
         mode: 'card',
         baseUrl,
+        agentIds: AGENT_IDS.slice(),
+        controlAgentId: CONTROL_AGENT_ID,
         accessToken: access.token,
         accessExp: access.payload.exp * 1000,
         refreshToken: refresh.token,
@@ -964,7 +976,7 @@ async function handleAuthTicket(req, res, parsedUrl) {
 function sendWebDashboard(req, res) {
     let html;
     try {
-        html = renderDashboardHtml({ mode: 'web', baseUrl: '', builtAt: Date.now(), version: 1 });
+        html = renderDashboardHtml({ mode: 'web', baseUrl: '', agentIds: AGENT_IDS.slice(), controlAgentId: CONTROL_AGENT_ID, builtAt: Date.now(), version: 1 });
     } catch (err) {
         log('gagal render dashboard web:', err?.message || err);
         sendHtml(res, 500, '<!doctype html><meta charset="utf-8"><body style="background:#060a13;color:#fff;font-family:sans-serif;padding:24px">Gagal memuat dashboard.</body>');
@@ -1113,14 +1125,21 @@ async function handleInternalBotHeartbeat(req, res) {
         && lease.activeId === nodeId
         && lease.leaseId === leaseId
         && Number(lease.epoch) === epoch);
+    // appConnected = kesiapan aplikasi generic; waConnected = alias lama bot WhatsApp.
+    // Keduanya disimpan agar supervisor profil apa pun bisa membaca arti yang sama.
+    const appConnected = body.appConnected === true || body.waConnected === true;
+    const appConnectedAt = Number(body.appConnectedAt ?? body.waConnectedAt) || 0;
     writeBotHeartbeat(nodeId, {
         nodeId,
         leaseId,
         epoch,
         pid: Number(body.pid) || 0,
         botStartedAt: Number(body.botStartedAt) || 0,
-        waConnected: body.waConnected === true,
-        waConnectedAt: Number(body.waConnectedAt) || 0,
+        appConnected,
+        appConnectedAt,
+        waConnected: appConnected,
+        waConnectedAt: appConnectedAt,
+        appProfile: typeof body.appProfile === 'string' ? body.appProfile.slice(0, 80) : '',
         leaseValid,
         lastSeenAt: now,
     });

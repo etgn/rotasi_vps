@@ -1,0 +1,22 @@
+[Unit]
+Description=SV Universal App Runner (lease-controlled)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=user
+Group=user
+WorkingDirectory=/data/home/app
+Environment=SV_APP_DIR=/data/home/app
+Environment=TMPDIR=/data/tmp
+Environment=NODE_ENV=production
+ExecStart=/usr/local/bin/node /data/home/app/app_runner.mjs --dir /data/home/app
+Restart=on-failure
+RestartSec=3
+KillSignal=SIGTERM
+TimeoutStopSec=30
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
