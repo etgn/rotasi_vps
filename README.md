@@ -233,6 +233,106 @@ Contoh langkah detail tersedia di [`examples/telegram-bot/README.md`](examples/t
 
 ---
 
+## 🤖 Cara Cepat Pakai via Opencode AI
+
+Anda dapat menginstal sistem ini **sepenuhnya lewat Opencode AI** dengan **satu prompt**. Berikut langkahnya:
+
+### Langkah 1: Pastikan Opencode sudah terpasang & terhubung ke akun GitHub
+
+```bash
+npm i -g opencode
+opencode --auth
+```
+
+### Langkah 2: Jalankan prompt satu baris berikut di terminal VPS Kontrol (Alpine/Debain) sebagai root
+
+```bash
+opencode --run 'bash -c "$(curl -fsSL https://raw.githubusercontent.com/etgn/rotasi_vps/main/scripts/ops-auto-install.sh --)" --profile whatsapp-bot'
+```
+
+Atau untuk profil **generic** (proyek lain):
+
+```bash
+opencode --run 'bash -c "$(curl -fsSL https://raw.githubusercontent.com/etgn/rotasi_vps/main/scripts/ops-auto-install.sh --)" --profile generic'
+```
+
+### Langkah 3: Isi data di Opencode (hanya 2 langkah)
+
+1. **Buka file konfigurasi Instabox Keys**:
+   ```
+   open opencode://edit?/root/bot_wa/sv_runtime/instabox_keys.json
+   ```
+   Ganti isinya dengan API key Anda:
+   ```json
+   {"vps-insta":"ibk_KEY_ANDA","vps-insta-2":"ibk_KEY_ANDA_2","vps-insta-3":"ibk_KEY_ANDA_3","vps-insta-4":"ibk_KEY_ANDA_4"}
+   ```
+
+2. **Isi file .ssh/config** (atau buat baru):
+   ```
+   open opencode://edit?~/.ssh/config
+   ```
+   Tambahkan host untuk setiap Instabox (sesuaikan username & hostname Anda):
+   ```
+   Host vps-insta
+       HostName INSTABOX_IP_1
+       User ibssh_u1
+       IdentityFile ~/.ssh/id_ed25519
+
+   Host vps-insta-2
+       HostName INSTABOX_IP_2
+       User ibssh_u2
+       IdentityFile ~/.ssh/id_ed25519
+   ...
+   ```
+   *(Gunakan cara lain: jalankan `opencode --run "sudo bash /root/bot_wa/scripts/set-ssh-users.sh ibssh_u1 ibssh_u2 ibssh_u3 ibssh_u4"`)*
+
+### Langkah 4: Run semua konfigurasi selesai
+
+Di Opencode, jalankan perintah berikut:
+
+**Untuk WhatsApp (profil default):**
+```bash
+# 1. Buat .env seed
+echo 'DATABASE_URL=postgres://botwa:YOUR_PASSWORD@127.0.0.1:15432/botwa
+GEMINI_API_KEY=YOUR_GEMINI_KEY' > /root/seed_bot/.env
+
+# 2. Pair WhatsApp
+node /root/bot_wa/scripts/pair-whatsapp.mjs --dir /root/seed_bot --phone 628xxxxxxxx
+
+# 3. Seed vault
+bash /root/bot_wa/scripts/seed-vault.sh /root/seed_bot
+
+# 4. Mulai supervisor
+rc-service sv-supervisor start
+```
+
+**Untuk proyek generic (contoh Telegram/webhook):**
+```bash
+# 1. Salin contoh app_config
+cp /root/bot_wa/templates/app_config.generic.example /root/bot_wa_app/app_config.json
+# Edit: ubah runtime.sourceDir, run.command, state.files sesuai proyek Anda
+
+# 2. Buat seed (tanpa auth WA)
+echo 'DATABASE_URL=postgres://botwa:YOUR_PASSWORD@127.0.0.1:15432/botwa' > /root/seed_app/.env
+bash /root/bot_wa/scripts/seed-vault.sh /root/seed_app --config /root/bot_wa_app/app_config.json
+
+# 3. Start supervisor
+rc-service sv-supervisor start
+```
+
+### Langkah 5: Monitor & verifikasi
+
+```bash
+# Di vps-bot
+rc-service sv-supervisor status
+tail -f /var/log/sv-supervisor.log
+
+# Di web dashboard (setelah tunnel aktif)
+https://your-subdomain.trycloudflare.com/dashboard
+```
+
+---
+
 ## 🔒 Keamanan & Praktik Terbaik
 
 - **Zero Hardcoded Secrets**: Tidak ada password basis data, API key Instabox, token Gemini, maupun private key SSH yang disimpan di dalam repositori kode, `app_config.json`, atau log. Semua file sensitif dibuat secara dinamis di server dengan izin akses ketat (`chmod 600`).
